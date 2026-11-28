@@ -38,12 +38,14 @@ static void disable_watchdogs(void)
     REG(LP_WDT_SWD_WPROTECT_REG) = 0;
 }
 
-/* CPU from PLL_F240M (or PLL_F160M), AHB at 40 MHz, as ESP-IDF sets it up.
- * The BBPLL already runs at 480 MHz: the ROM loader's USB-Serial-JTAG takes
- * its 48 MHz PHY clock from it. ESP-IDF's rtc_clk_cpu_freq_set_config() would
- * power the PLL up and recalibrate it first (its PLL state starts out unknown
- * in a RAM image), which cuts the USB clock and kills the native port. So
- * only the CPU's clock source and dividers change here. */
+/*
+ * CPU from PLL_F240M (or PLL_F160M), AHB at 40 MHz, through ESP-IDF's
+ * rtc_clk_cpu_freq_set_config(): it sets the BBPLL to 480 MHz and calibrates
+ * it first. The ROM loader leaves the BBPLL at 576 MHz (measured: switching
+ * only the CPU's clock source ran it at 288 MHz and PARLIO's "240 MHz" source
+ * at 288 MHz). An early attempt at this cut USB: the analog I2C master's clock,
+ * through which the PLL is set, was not on yet.
+ */
 void pmu_init(void); /* ESP-IDF's esp_hw_support/port/esp32c5/pmu_init.c */
 /* ESP-IDF's esp_hw_support/port/esp32c5/pmu_pvt.c */
 void pvt_auto_dbias_init(void);
@@ -62,15 +64,9 @@ static void cpu_to_pll(void)
     charge_pump_init();
     pvt_func_enable(true);
     charge_pump_enable(true);
-    clk_ll_cpu_set_divider(1);
-#if CPU_MHZ == 160
-    clk_ll_ahb_set_divider(4); /* AHB 40 MHz */
-    clk_ll_cpu_set_src(SOC_CPU_CLK_SRC_PLL_F160M);
-#else
-    clk_ll_ahb_set_divider(6); /* AHB 40 MHz */
-    clk_ll_cpu_set_src(SOC_CPU_CLK_SRC_PLL_F240M);
-#endif
-    clk_ll_bus_update();
+    rtc_cpu_freq_config_t cpu;
+    if (rtc_clk_cpu_freq_mhz_to_config(CPU_MHZ, &cpu))
+        rtc_clk_cpu_freq_set_config(&cpu);
 }
 
 /* The analog I2C master (regi2c) needs its clock before any access to the
@@ -81,6 +77,30 @@ static void enable_analog_i2c(void)
     _regi2c_ctrl_ll_master_enable_clock(true);
     regi2c_ctrl_ll_master_force_enable_clock(true);
     regi2c_ctrl_ll_master_configure_clock();
+}
+
+/*
+ * Access permission management: after a load through the ROM loader the
+ * permission checks of the HP, CPU and LP access-path managers are on (their
+ * reset values), and the LP CPU's security mode is 3. A running ESP-IDF
+ * application has all of them at 0 (measured over JTAG against the Zephyr
+ * firmware). With the checks on, the GDMA may not read its descriptors from
+ * SRAM (IN_DSCR_ERR as soon as PARLIO delivers data).
+ */
+#define HP_APM_FUNC_CTRL_REG 0x600990C4u
+#define CPU_APM_FUNC_CTRL_REG 0x6009A0C4u
+#define LP_APM_FUNC_CTRL_REG 0x600B38C4u
+#define LP_APM_CLOCK_GATE_REG 0x600B38ECu
+#define LP_TEE_M0_MODE_CTRL_REG 0x600B3400u
+
+static void open_access_paths(void)
+{
+    REG(HP_APM_FUNC_CTRL_REG) = 0;
+    REG(CPU_APM_FUNC_CTRL_REG) = 0;
+    REG(LP_APM_FUNC_CTRL_REG) = 0;
+    REG(LP_APM_CLOCK_GATE_REG) = 0;
+    REG(LP_TEE_M0_MODE_CTRL_REG) = 0;
+    memory_barrier();
 }
 
 void platform_init(void)
@@ -97,6 +117,8 @@ void platform_init(void)
      * reset values, with which the Wi-Fi baseband does not run. */
     pmu_init();
     boot_mark("pmu initialised");
+    open_access_paths();
+    boot_mark("access permission checks off");
 
     rtc_cpu_freq_config_t cpu;
     rtc_clk_cpu_freq_get_config(&cpu);
@@ -115,6 +137,16 @@ void platform_init(void)
     systimer_ll_enable_clock(&SYSTIMER, true);
     systimer_ll_enable_counter(&SYSTIMER, 0, true);
     boot_mark("systimer on");
+    {   /* measured CPU clock: cycles over 16000 system timer ticks (1 ms at 16 MHz) */
+        uint64_t t = timer_ticks();
+        while (timer_ticks() == t) {
+        }
+        t = timer_ticks();
+        uint32_t c = cpu_cycles();
+        while (timer_ticks() - t < 16000u) {
+        }
+        boot_mark_value("cpu kHz measured", (cpu_cycles() - c));
+    }
 }
 
 /* ---- bring-up diagnostics ------------------------------------------------------------- */

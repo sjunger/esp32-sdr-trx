@@ -65,8 +65,13 @@ unsigned stream_set(unsigned op, uint32_t value, uint32_t *effective)
 {
     switch (op) {
     case NB_SET_DECIM:
+#ifdef ESPDR_C5
+        if (value != 2 && value != 4) /* the C5's CIC decimates 2.5 MS/s by 5 or 10 */
+            return CTL_BAD_ARGUMENT;
+#else
         if (value < 2 || value > 4)
             return CTL_BAD_ARGUMENT;
+#endif
         stream_cfg.r2 = value;
         *effective = stream_cfg.r2;
         return CTL_OK;

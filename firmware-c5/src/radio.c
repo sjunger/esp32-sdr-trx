@@ -315,7 +315,8 @@ uint32_t radio_stat(unsigned index)
     }
 }
 
-/* No I/Q path yet: main.c refuses ESP_RUN without the 16 Msps bit. */
-uint32_t radio_dump_control(void) { return 0; }
+/* main.c starts ESP_RUN only with the 16 Msps bit: on the C5 it means that the
+ * receiver is up and capture_run() can stream (the ring has its own rate). */
+uint32_t radio_dump_control(void) { return radio_status == ESP_RADIO_OK ? DUMP_CTRL_16MSPS : 0; }
 
 unsigned radio_pairs_per_tick(void) { return 1; }

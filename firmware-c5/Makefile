@@ -54,7 +54,7 @@ SDK_INCLUDES := -I. $(addprefix -I$(IDF)/,$(SDK_INCLUDE_DIRS))
 COMMON_FLAGS := -g $(ARCH_FLAGS) -ffunction-sections -fdata-sections
 APP_CFLAGS := $(COMMON_FLAGS) -O3 -std=gnu11 -ffreestanding -fno-builtin \
 	-fno-tree-loop-distribute-patterns -Wall -Wextra -Werror \
-	-DESPDR_C5=1 -DESPDR_NARROWBAND=1 -DCPU_MHZ=$(CPU_MHZ) $(APP_INCLUDES)
+	-DESPDR_C5=1 -DESPDR_NARROWBAND=1 -DCPU_MHZ=$(CPU_MHZ) $(EXTRA_CFLAGS) $(APP_INCLUDES)
 # ESP-IDF sources, compiled as ESP-IDF compiles them for its bootloader.
 SDK_CFLAGS := $(COMMON_FLAGS) -Os -std=gnu17 -freorder-blocks -fstrict-volatile-bitfields \
 	-fno-builtin-memcpy -fno-builtin-memset -fno-builtin-bzero \
@@ -65,9 +65,10 @@ SDK_CFLAGS := $(COMMON_FLAGS) -Os -std=gnu17 -freorder-blocks -fstrict-volatile-
 ASFLAGS := -g $(ARCH_FLAGS) -Isrc
 
 # C5-specific: start, platform, radio and capture.
-APP_SOURCES := platform.c radio.c capture.c
-# The ESP32-S3 firmware's own sources, used unchanged (main.c with ESPDR_C5 switches).
-SHARED_SOURCES := main.c stream.c dsp.c libc.c
+APP_SOURCES := platform.c radio.c capture.c dsp_c5.c
+# The ESP32-S3 firmware's own sources (main.c and stream.c with ESPDR_C5 switches). Its
+# decimator dsp.c is replaced by dsp_c5.c: the C5's ring has 4-bit samples at 40 MS/s.
+SHARED_SOURCES := main.c stream.c libc.c
 SDK_SOURCES := \
 	$(IDF)/esp_hw_support/port/esp32c5/rtc_clk.c \
 	$(IDF)/esp_rom/patches/esp_rom_hp_regi2c_esp32c5.c \
@@ -85,7 +86,7 @@ SDK_SOURCES := \
 
 OBJECTS := \
 	$(addprefix $(BUILD)/,$(APP_SOURCES:.c=.o)) \
-	$(addprefix $(BUILD)/shared/,$(SHARED_SOURCES:.c=.o)) $(BUILD)/shared/dsp_core1.o \
+	$(addprefix $(BUILD)/shared/,$(SHARED_SOURCES:.c=.o)) \
 	$(BUILD)/sdk/rtc_clk.o $(BUILD)/sdk/esp_rom_hp_regi2c_esp32c5.o $(BUILD)/sdk/efuse_hal.o $(BUILD)/sdk/efuse_hal_esp32c5.o $(BUILD)/sdk/phy_init_data.o $(BUILD)/sdk/pmu_pvt.o $(BUILD)/sdk/modem_clock_hal.o $(BUILD)/sdk/pmu_init.o $(BUILD)/sdk/pmu_param.o $(BUILD)/sdk/ocode_init.o $(BUILD)/sdk/pmu_hal.o $(BUILD)/sdk/rtc_time.o $(BUILD)/sdk/lp_timer_hal.o \
 	$(BUILD)/startup.o
 
@@ -118,10 +119,6 @@ $(BUILD)/shared/%.c: $(SHARED_SRC)/%.c | $(BUILD)/shared
 
 $(BUILD)/shared/%.o: $(BUILD)/shared/%.c $(wildcard src/*.h) $(wildcard $(SHARED_SRC)/*.h) $(wildcard $(PROTOCOL)/*.h) sdkconfig.h
 	$(CC) $(APP_CFLAGS) -c $< -o $@
-
-# The decimator twice, as in the S3 build: stream.c calls both copies.
-$(BUILD)/shared/dsp_core1.o: $(BUILD)/shared/dsp.c $(SHARED_SRC)/dsp.h $(SHARED_SRC)/dsp_taps.h
-	$(CC) $(APP_CFLAGS) -DDSP_TAPS_EXTERN -DDSP_FUNC=dsp_unit_core1 '-DDSP_ATTR=__attribute__((section(".core1_text")))' -c $< -o $@
 
 $(BUILD)/sdk/efuse_hal.o: $(IDF)/hal/efuse_hal.c sdkconfig.h | $(BUILD)/sdk
 	$(CC) $(SDK_CFLAGS) -c $< -o $@

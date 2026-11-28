@@ -154,6 +154,37 @@ def burst(link, rate_index, count, path):
         print(f"  saved to {path}")
 
 
+def stream_test(link, seconds, save):
+    """ESP_RUN with Jochen's stream (nb.Link.run): cs8, R2 = 4 (250 kS/s). Counts packets and samples, checks the
+    sample index for gaps, and saves the first 64 k samples as int16 I/Q (.cs16) when asked."""
+    import struct
+    link.command(nb.NB_SET_FORMAT, 1)
+    link.command(nb.NB_SET_DECIM, 4)
+    kept = bytearray()
+
+    def sink(h, payload):
+        if save and len(kept) < 4 * 65536 and h["format"] == 1:
+            kept.extend(struct.pack(f"<{len(payload)}h", *struct.unpack(f"<{len(payload)}b", payload)))
+    t0 = time.monotonic()
+    status, value, st = link.run(seconds, sink)
+    dt = time.monotonic() - t0
+    rate = st["samples"] / dt if dt else 0
+    print(f"ESP_RUN {seconds} s: status {status}, value {value}; {st['packets']} packets, {st['samples']} samples "
+          f"in {dt:.1f} s = {rate / 1e3:.1f} kS/s; lost {st['lost']}, bad {st['bad']}, skipped {st['skipped']}, "
+          f"dropped {st['dropped']}")
+    stats = {name: link.stat(i) for name, i in (("status", 0), ("units", 3), ("bytes", 5), ("ticks", 9),
+                                                ("service_max", 11), ("dropped_units", 32),
+                                                ("dma_int_start", 1), ("dma_int_parlio", 2), ("dma_int_100us", 4),
+                                                ("dma_state", 7))}
+    print("  firmware:", ", ".join(f"{k} {v}" for k, v in stats.items()))
+    if stats["ticks"]:
+        print(f"  ring: {stats['bytes'] / (stats['ticks'] / 16e6) / 1e6:.3f} MB/s against the system timer")
+    if save and kept:
+        with open(save, "wb") as f:
+            f.write(kept)
+        print(f"  first {len(kept) // 4} samples saved to {save}")
+
+
 def usbbench(link, seconds):
     r = link.bench(seconds, 0)
     mbs = r["host_bytes"] / r["seconds"] / 1e6 if r["seconds"] else 0
@@ -175,7 +206,7 @@ def open_native(port, timeout=8.0):
             time.sleep(0.2)
 
 
-def query(port, boot_seconds, dsp=False, usb_seconds=0, tune=None, gain=40, temps=0, bursts=None):
+def query(port, boot_seconds, dsp=False, usb_seconds=0, tune=None, gain=40, temps=0, bursts=None, run=0, run_save=None):
     link = open_native(port)
     values = {}
     try:
@@ -192,6 +223,8 @@ def query(port, boot_seconds, dsp=False, usb_seconds=0, tune=None, gain=40, temp
             temp_test(link, temps)
         for rate_index, count, path in bursts or ():
             burst(link, rate_index, count, path)
+        if run:
+            stream_test(link, run, run_save)
         if dsp:
             dspbench(link)
         if usb_seconds:
@@ -212,6 +245,8 @@ def main():
     ap.add_argument("--burst", nargs=2, metavar=("RATE_MSPS", "COUNT"), action="append",
                     help="raw burst from the dump engine at 80/40/20/10/8/4 MS/s (repeatable); after --tune")
     ap.add_argument("--save", help="save the bursts as interleaved int16 I/Q, PATH-<n>.cs16")
+    ap.add_argument("--run", type=int, default=0, metavar="SECONDS", help="stream for so long (ESP_RUN, 250 kS/s cs8)")
+    ap.add_argument("--run-save", help="save the stream's first 64 k samples as .cs16")
     ap.add_argument("--temp", type=int, default=0, metavar="N", help="read the chip temperature N times, 1 s apart")
     ap.add_argument("--dspbench", action="store_true", help="time the decimator (NB_DSPBENCH)")
     ap.add_argument("--usbbench", type=int, default=0, metavar="SECONDS", help="USB throughput test (NB_BENCH)")
@@ -233,7 +268,8 @@ def main():
     bursts = [(RATES_MSPS.index(int(r)), int(c), f"{args.save}-{n}.cs16" if args.save else None)
               for n, (r, c) in enumerate(args.burst or [])]
     try:
-        values = query(port, args.boot_seconds, args.dspbench, args.usbbench, args.tune, args.gain, args.temp, bursts)
+        values = query(port, args.boot_seconds, args.dspbench, args.usbbench, args.tune, args.gain, args.temp, bursts,
+                       args.run, args.run_save)
     except Exception as e:  # noqa: BLE001 - report it
         values = None
         print(f"no answer: {e}")
