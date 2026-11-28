@@ -102,8 +102,8 @@ To get a model for your board, run `scripts/drift/ab_series.py`, `ab_analyse.py`
 [`firmware-c5/`](firmware-c5/README.md) runs this firmware's command loop, packet stream and protocol on an ESP32-C5, a
 single-core RISC-V chip with a dual-band (2.4 and 5 GHz) radio, with a C5 platform layer, radio bring-up, capture and
 decimator underneath. `espdr-rx` recognises the C5, loads its image and serves it over `rtl_tcp` as it does the S3, at
-250 ksps on 2.2 to 2.6 and 4.9 to 5.95 GHz. Measured on one board (Waveshare ESP32-C5-WIFI6-KIT, chip v1.2): 10 minutes
-gapless, and a HackRF carrier at 2320.1 MHz 77 dB above the noise in `espdr-rx`'s `rtl_tcp` output. `espdr-tx` sends through the C5 on 2320 to 2450 MHz with the S3's host code
+250 ksps on 2.2 to 2.6 GHz; 4.9 to 5.95 GHz go through the stream, not `rtl_tcp`, whose frequency command ends at 4.29 GHz. Measured on one board (Waveshare ESP32-C5-WIFI6-KIT, chip v1.2): 10 minutes
+gapless, a HackRF carrier at 2320.1 MHz 77 dB above the noise in `espdr-rx`'s `rtl_tcp` output, and one at 5760.1 MHz in the stream. `espdr-tx` sends through the C5 on 2320 to 2450 MHz with the S3's host code
 (measured: an SSB test tone at 2320.1 MHz, no underruns, opposite sideband -35 dBc). The port's
 [README](firmware-c5/README.md) lists what differs from the S3 and what had to be found out for it.
 

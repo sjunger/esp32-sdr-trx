@@ -8,7 +8,7 @@ with the S3's host code and records (measured with an SSB test tone).
 
 | | ESP32-S3 (`firmware/`) | ESP32-C5 (`firmware-c5/`) |
 |---|---|---|
-| Receive | 1.84 to 2.79 GHz | 2.2 to 2.6 GHz and 4.9 to 5.95 GHz (measured with a carrier: 2320 MHz; 5760 MHz tuned) |
+| Receive | 1.84 to 2.79 GHz | 2.2 to 2.6 GHz and 4.9 to 5.95 GHz (measured with a carrier: 2320 and 5760 MHz; above 4294 MHz not through `rtl_tcp`) |
 | Stream | 250 or 333 ksps | 250 ksps (500 ksps possible, `R2 = 2`) |
 | Transmit | 2320 to 2450 MHz, `espdr-tx` | 2320 to 2450 MHz, `espdr-tx` (measured: 2320.1 MHz, SSB test tone) |
 | Status | stable (RX), experimental (TX) | experimental receiver and transmitter, one board tested, macOS host |
@@ -25,6 +25,7 @@ signal source over cable and 40 dB. All numbers below were measured on this setu
 | Gapless stream | **600 s: 149 999 984 samples, 250.0 ksps, none lost, dropped or bad** (through the S3's host code, `nb.Link.run`) |
 | Ring | 40.0 MB/s (4-bit I and Q at 40 MS/s); one unit of 14 336 ring bytes takes at most 60 000 cycles (250 µs of 358 µs) |
 | Carrier | HackRF at 2320.100 MHz, LO 2320.065 MHz: in `espdr-rx`'s `rtl_tcp` output at **+36.08 kHz, 76.9 dB above the noise**, no blocks dropped |
+| Carrier, 6 cm | HackRF at 5760.100 and 5760.120 MHz, LO 5760.000 and 5760.065 MHz, through the stream (`tools/c5_check.py --tune --run`): gapless at 250 ksps, the carrier 33 to 50 dB above the noise where the LO and the kHz offset put it, with the same spectrum sign as on 13 cm. The C5 was 2.1 ppm below the HackRF then, as at 2320 MHz in the same session (2.2 ppm; 0.47 ppm in an earlier session) |
 | LO accuracy | within 0.2 ppm of the HackRF (itself calibrated against LTE to +0.39 ppm) |
 | Image | about -35 dBc (raw bursts at 4 MS/s) |
 | Spur | 2320.000 MHz (58 x 40 MHz), mostly from the HackRF, as measured before with another firmware |
@@ -151,7 +152,9 @@ spectrum's sign.
 * 5 GHz transmit is not offered: `espdr-tx` and the protocol keep to 2320 to 2450 MHz.
 * The CIC's droop is not compensated (the S3's FIR does this); the 333 ksps rate (`--decim 3`) does not exist on the C5.
 * The 4-bit ring limits the dynamic range; its window follows the level measured when a run starts.
-* 6 cm is tuned but not yet measured with a carrier through the stream.
+* 6 cm is measured through the stream, not yet through `espdr-rx`: `rtl_tcp`'s frequency command has 32 bits and ends at
+  4294.967 MHz, so SDR++ and other `rtl_tcp` clients cannot ask for 5.7 GHz. For now 6 cm needs software that talks this
+  repository's protocol (`C5_SET_LO_KHZ`, `ESP_RUN`).
 
 ## Credits and licence
 
