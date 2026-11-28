@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """A/B test of the thermal drift correction (espdr-tx --thermal): SSB test tone and RTTY, in several lengths, without (A) and with (B) the correction.
 
-A PlutoSDR (PLUTO_URI, default ip:169.254.10.209) records all the time and estimates the frequency of the strongest line of every 0.17 s buffer (for RTTY the
-middle of the two tones). The chip's temperature is read before each transmission and in the pauses. TRANSMITS for 20 to 30 minutes at 2350 MHz.
+A PlutoSDR (PLUTO_URI, default ip:169.254.10.209) or a HackRF (--receiver hackrf, hackrf_transfer on the PATH) records all the time and estimates the
+frequency of the strongest line of every buffer (0.17 s, HackRF 0.13 s; for RTTY the middle of the two tones). The chip's temperature is read before each
+transmission and in the pauses. TRANSMITS for 20 to 30 minutes at 2350 MHz.
 usage: ab_series.py OUT.json [--lengths 15,45,120 | --runs usb:60:B,rtty:90:A:44:400] [--thermal-model FILE] [--ppm 5.4] [--power -6] [--wait-c 46] [--only usb|rtty] [--variants AB]
+       [--receiver pluto|hackrf] [--hackrf-gain 16,10]
 """
 import argparse
 import json
@@ -29,11 +31,13 @@ ap.add_argument("--wait-max", type=float, default=90.0)
 ap.add_argument("--only", choices=("usb", "rtty"))
 ap.add_argument("--variants", default="AB")
 ap.add_argument("--freq", default="2350")
+ap.add_argument("--receiver", choices=("pluto", "hackrf"), default="pluto", help="the receiver that records (default pluto)")
+ap.add_argument("--hackrf-gain", default="16,10", metavar="LNA,VGA", help="HackRF LNA and VGA gain in dB (default 16,10: for about 40 dB of attenuation in the cable)")
 ap.add_argument("--runs", help="an own list instead of --lengths: mode:length:variant[:wait_c[:wait_max]],... (usb or rtty, A or B)")
 args = ap.parse_args()
 
 URI = os.environ.get("PLUTO_URI", "ip:169.254.10.209")
-FS, N = 1_536_000, 1 << 18
+FS, N = (2_000_000, 1 << 18) if args.receiver == "hackrf" else (1_536_000, 1 << 18)
 CENTER = float(args.freq) * 1e6 - 100e3
 NFFT = 1 << 19
 BIN = FS / NFFT
@@ -42,7 +46,54 @@ stop = threading.Event()
 pluto_temp = [None]
 
 
+def estimate(x, t, win, lo, hi, half):
+    """The strongest line between lo and hi (FFT bins), interpolated; for RTTY also the middle of it and its partner tone."""
+    spec = np.abs(np.fft.fft(x * win, NFFT))
+    seg = spec[lo:hi]
+    k = int(np.argmax(seg))
+    a, b, c = np.log(seg[k - 1:k + 2] + 1e-9) if 0 < k < len(seg) - 1 else (0, 0, 0)
+    kk = k + (0.5 * (a - c) / (a - 2 * b + c) if (a - 2 * b + c) != 0 else 0)
+    f = (lo + kk) * BIN
+    snr = 20 * np.log10(seg[k] / np.median(spec))
+    mid = f
+    if snr > 30:                                              # RTTY: the partner tone is one shift away on either side
+        up = seg[min(k + half - 4, len(seg) - 1):min(k + half + 5, len(seg))]
+        dn = seg[max(k - half - 4, 0):max(k - half + 5, 0)]
+        if len(up) and (not len(dn) or up.max() >= dn.max()):
+            j = int(np.argmax(up)) + k + half - 4
+        elif len(dn):
+            j = int(np.argmax(dn)) + k - half - 4
+        else:
+            j = k
+        if seg[j] > 0.3 * seg[k]:
+            mid = (f + (lo + j) * BIN) / 2
+    samples.append((t, float(f), float(snr), float(mid)))
+
+
+def capture_hackrf():
+    lna, vga = (int(v) for v in args.hackrf_gain.split(","))
+    cmd = ["hackrf_transfer", "-r", "-", "-f", str(int(CENTER)), "-s", str(FS), "-l", str(lna), "-g", str(vga), "-a", "0"]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    win = np.hanning(N)
+    lo, hi = int(30e3 / BIN), int(170e3 / BIN)
+    half = int(round(170.0 / BIN))
+    try:
+        while not stop.is_set():
+            raw = proc.stdout.read(2 * N)
+            if len(raw) < 2 * N:
+                print("  hackrf_transfer stopped", flush=True)
+                break
+            t = time.monotonic()
+            v = np.frombuffer(raw, dtype=np.int8).astype(np.float32)
+            estimate(v[0::2] + 1j * v[1::2], t, win, lo, hi, half)
+    finally:
+        proc.terminate()
+        proc.wait()
+
+
 def capture():
+    if args.receiver == "hackrf":
+        return capture_hackrf()
     import iio
     ctx = iio.Context(URI)
     phy = ctx.find_device("ad9361-phy")
@@ -69,27 +120,7 @@ def capture():
         buf.refill()
         t = time.monotonic()
         raw = np.frombuffer(buf.read(), dtype="<i2").astype(np.float32)
-        x = raw[0::2] + 1j * raw[1::2]
-        spec = np.abs(np.fft.fft(x * win, NFFT))
-        seg = spec[lo:hi]
-        k = int(np.argmax(seg))
-        a, b, c = np.log(seg[k - 1:k + 2] + 1e-9) if 0 < k < len(seg) - 1 else (0, 0, 0)
-        kk = k + (0.5 * (a - c) / (a - 2 * b + c) if (a - 2 * b + c) != 0 else 0)
-        f = (lo + kk) * BIN
-        snr = 20 * np.log10(seg[k] / np.median(spec))
-        mid = f
-        if snr > 30:                                              # RTTY: the partner tone is one shift away on either side
-            up = seg[min(k + half - 4, len(seg) - 1):min(k + half + 5, len(seg))]
-            dn = seg[max(k - half - 4, 0):max(k - half + 5, 0)]
-            if len(up) and (not len(dn) or up.max() >= dn.max()):
-                j = int(np.argmax(up)) + k + half - 4
-            elif len(dn):
-                j = int(np.argmax(dn)) + k - half - 4
-            else:
-                j = k
-            if seg[j] > 0.3 * seg[k]:
-                mid = (f + (lo + j) * BIN) / 2
-        samples.append((t, float(f), float(snr), float(mid)))
+        estimate(raw[0::2] + 1j * raw[1::2], t, win, lo, hi, half)
         n += 1
         if n % 20 == 0:
             try:

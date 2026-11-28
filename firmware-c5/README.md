@@ -33,7 +33,7 @@ signal source over cable and 40 dB. All numbers below were measured on this setu
 | Transmit session | `espdr-tx -m usb --test-tone 1000` at 2320.1 MHz, 7 to 28 s: **0 underruns**, the end of each session reported by the firmware |
 | Transmit level | `--power 0 / -6 / -12`: **0 / -7.0 / -13.7 dB** (power within 400 Hz of the tone); the DAC does not compress at the port's peak of 240 counts |
 | Transmit spectrum | the tone holds 98 % of the power in the HackRF's 2 MHz; opposite sideband -35 dBc; carrier -17 to -19 dBc and a line 2 kHz above the carrier (-40 dBc at `--power 0`, -25 at `-12`): both come from the host's SSB modulator, as on the S3 (a simulation of its records through this NCO gives the same figures) |
-| Transmit drift | the carrier falls by about 0.2 kHz/s while transmitting, as with the esp-sdr-zephyr firmware on the same board; the thermal correction is not adapted to the C5 yet |
+| Transmit drift | without correction the carrier falls by 10.7 kHz in 180 s from a cold board (-4.6 ppm, at first 0.2 kHz/s), as with the esp-sdr-zephyr firmware on the same board; **with this board's model (`--thermal`) within ±0.31 kHz of the frequency asked for over 120 s from a cold start**, see below |
 
 ## Build, load, use
 
@@ -98,6 +98,34 @@ The ESP32-S3 images do not change: their MD5 sums were checked before and after 
 | Transmitter | the Wi-Fi test tone, steered by the PLL word in frequency and by a gain code in amplitude (polar modulation) | no PLL word: the PHY library tunes | the PHY's tone path turns the transmit chain on and is stopped; an NCO at 480 kS/s writes I and Q into the TX DC register (`0x600A0C08`, bit 26), at each record's frequency offset (1/16 S3 step, 28.6 Hz) and amplitude (the gain code, 0.28 dB a code); the S3's records and `espdr-tx` unchanged |
 | Protocol | | | `C5_SET_LO_KHZ` (0x60), `C5_BURST` (0x61), firmware id `0x49514305`; `TX_OP_TEMP` also in the receiver build |
 
+## Thermal correction
+
+The C5 on this board drifts about five times as far as the S3 while it transmits, and its sensor reads another scale (22.5 C
+idle instead of about 42 C). `espdr-tx`'s correction works unchanged (the host adds it to the records); it needs the C5's own
+model numbers. Measured at 2350 MHz, `--power -6`, SSB test tone, HackRF over cable and 40 dB:
+
+| | Result |
+|---|---|
+| Series without correction | six transmissions of 15 to 240 s from 22.5 to 27.8 C: spread 2253 Hz rms; the start frequency follows the start temperature at about -1.3 kHz per degree |
+| Fitted model | [`thermal-example.json`](thermal-example.json): 165 Hz rms against the same series (the S3's model refitted within its own bounds: 1242 Hz) |
+| Crystal | -9.9 kHz at the model's turning point, -4.22 ppm against the HackRF: `--ppm -4.22` on this board |
+| Check, cold start, 120 s each | without correction (`--ppm -4.22`): +6.56 kHz at 2 s, -1.84 kHz at 118 s, a span of 8.7 kHz; **with the model: -0.31 to 0.00 kHz, a span of 0.4 kHz** |
+| The S3's built-in model on the C5 | span 2.2 kHz over 180 s, but 11.7 kHz off frequency from the first second (its turning point is on the S3's scale) |
+
+A model for another C5 board (one session, about 45 minutes, 10 of them transmitting):
+
+```sh
+scripts/drift/ab_series.py c5.json --receiver hackrf --freq 2350 --ppm 0 --power -6 --only usb --variants A \
+    --runs usb:240:A:23:1500,usb:120:A:28:240,usb:45:A:28:240,usb:120:A:25:900,usb:15:A:28:240,usb:60:A:26:600
+scripts/drift/fit_thermal.py thermal-c5.json c5.json --idle 22.5 --start t0=60,t_inf=40 \
+    --bounds k=0:2000,k3=-200:200,t0=-100:200,t_inf=23:150,tau_chip=5:1000,tau_xtal=0.5:300,early_hz=-30000:30000,early_tau=0.5:300,c_usb=-30000:30000
+espdr-tx -f 2350 -m usb -i speech.wav --thermal-model thermal-c5.json --ppm PPM     # PPM: c_usb printed by the fit, in ppm of 2350 MHz
+```
+
+The first run of the series starts at once: begin with a board that has rested for 20 minutes. The `--wait-c` values in
+`--runs` are on the C5's sensor scale. Named `thermal-SERIAL.json` in the configuration directory, the model should be used
+automatically, as on the S3 ([transmitter](../docs/transmitter.md)); this is not tested on the C5 (here: `--thermal-model`).
+
 ## Where the knowledge came from
 
 | Source | What was used |
@@ -117,7 +145,9 @@ spectrum's sign.
 
 * One board, one macOS host, cable measurements only. Linux is not tested with the C5.
 * The transmitter is measured at 2320.1 MHz with an SSB test tone only; FM, RTTY and speech are not yet checked with a receiver.
-* The thermal correction (`--thermal`, `--drift`) is the S3's; it is not fitted to the C5 yet.
+* The thermal model is fitted on one board in one session, checked from a cold start over 120 s at 2350 MHz only: warm starts,
+  longer transmissions and other frequencies are not checked yet. `k` and the turning point are uncertain beyond the measured
+  temperatures (22.5 to 33 C).
 * 5 GHz transmit is not offered: `espdr-tx` and the protocol keep to 2320 to 2450 MHz.
 * The CIC's droop is not compensated (the S3's FIR does this); the 333 ksps rate (`--decim 3`) does not exist on the C5.
 * The 4-bit ring limits the dynamic range; its window follows the level measured when a run starts.

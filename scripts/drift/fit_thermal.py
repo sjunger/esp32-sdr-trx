@@ -2,9 +2,14 @@
 """Fit the thermal drift model (espdr.thermal) to measured carriers, also to transmissions that were already corrected (their correction is added back).
 
 usage: fit_thermal.py [--skip NAME_PART ...] OUT_MODEL.json  ab1.json[@MODEL_USED.json] [ab2.json ...] [--series drift-series.json] [--per-run-offset] [--fixed k=19.1,t0=47.7]
+                     [--bounds t_inf=23:150,t0=-100:200,c_usb=-30000:30000] [--start t0=60,t_inf=40] [--idle 22.5]
        fit_thermal.py --eval MODEL.json  ab1.json ... [--series ...]      (no fit: the residuals of a model, with the offset it contains)
 A recording made with --thermal needs the model that was in use then (FILE@MODEL.json, a JSON of espdr.thermal.DEFAULT names; default: the current one).
 Prints the parameters and, for every transmission, the residual before and after the fit.
+The bounds and starting points are those of the ESP32-S3 (its sensor reads about 42 C idle); another chip needs its own: --bounds replaces single bounds
+(the offsets c_<mode> included), --start adds a starting point to those tried, --idle is the idle temperature written into the model (default the S3's).
+The ESP32-C5 port's model was fitted with: --bounds k=0:2000,k3=-200:200,t0=-100:200,t_inf=23:150,tau_chip=5:1000,tau_xtal=0.5:300,
+early_hz=-30000:30000,early_tau=0.5:300,c_usb=-30000:30000 --start t0=60,t_inf=40 --idle 22.5 (firmware-c5/README.md).
 """
 import json
 import sys
@@ -71,7 +76,7 @@ def main():
         out = None
     else:
         out = argv.pop(0)
-    series, files, per_run, fixed, skip = [], [], False, {}, []
+    series, files, per_run, fixed, skip, bounds, starts, idle = [], [], False, {}, [], {}, [], thermal.DEFAULT["idle"]
     while argv:
         a = argv.pop(0)
         if a == "--series":
@@ -80,6 +85,15 @@ def main():
             skip.append(argv.pop(0))
         elif a == "--per-run-offset":
             per_run = True
+        elif a == "--bounds":
+            for kv in argv.pop(0).split(","):
+                name, _, rng = kv.partition("=")
+                lo_s, _, hi_s = rng.rpartition(":")
+                bounds[name] = (float(lo_s), float(hi_s))
+        elif a == "--start":
+            starts.append({kv.split("=")[0]: float(kv.split("=")[1]) for kv in argv.pop(0).split(",")})
+        elif a == "--idle":
+            idle = float(argv.pop(0))
         elif a == "--fixed":
             fixed = {kv.split("=")[0]: float(kv.split("=")[1]) for kv in argv.pop(0).split(",")}
         else:
@@ -114,6 +128,7 @@ def main():
     modes = sorted({r["mode"] for r in pts})
     START.update({"c_" + m: 0.0 for m in modes})
     BOUNDS.update({"c_" + m: (-3000, 3000) for m in modes})
+    BOUNDS.update(bounds)
     free = [n for n in NAMES + ["c_" + m for m in modes] if n not in fixed]
     x0 = [START[n] for n in free]
     lo = [BOUNDS[n][0] for n in free] + [-2000] * (len(pts) if per_run else 0)
@@ -130,7 +145,7 @@ def main():
         return np.concatenate([r["f"] - model(p, r) - (x[len(free) + i] if per_run else 0.0) for i, r in enumerate(pts)])
 
     best = None
-    for st in STARTS:
+    for st in starts + STARTS:
         for k0 in (10.0, 40.0):
             xs = list(x0)
             for name, v in dict(st, k=k0).items():
@@ -151,7 +166,7 @@ def main():
         print(f"{r['name']:16s} {r['Ts']:5.1f} {np.std(before):11.0f} {np.std(after):10.0f}")
     allr = resid(best.x)
     print(f"all points: rms {np.std(np.concatenate([r['f'] for r in pts])):.0f} Hz before (spread), {np.sqrt(np.mean(allr ** 2)):.0f} Hz after the fit")
-    json.dump({k: float(v) for k, v in p.items()} | {"idle": thermal.DEFAULT["idle"]}, open(out, "w"), indent=1)
+    json.dump({k: float(v) for k, v in p.items()} | {"idle": idle}, open(out, "w"), indent=1)
 
 
 if __name__ == "__main__":
