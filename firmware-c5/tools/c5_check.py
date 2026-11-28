@@ -123,6 +123,37 @@ def temp_test(link, readings):
         time.sleep(1.0)
 
 
+C5_BURST = 0x61   # firmware-c5/src/board.h
+RATES_MSPS = (80, 40, 20, 10, 8, 4)
+
+
+def burst(link, rate_index, count, path):
+    """One raw burst from the dump engine (C5_BURST): count I/Q words at RATES_MSPS[rate_index]; saved as interleaved
+    int16 I, Q (.cs16, 10-bit values) when a path is given."""
+    import struct
+    link.send(C5_BURST, rate_index << 16 | count)
+    if not link._fill(4 * count, 5.0):
+        raise nb.ProtocolError(f"burst: only {len(link.buf)} of {4 * count} bytes")
+    raw = link._take(4 * count)
+    status, sent = link._response(C5_BURST, timeout=2.0)
+    if status != 0:
+        raise nb.ProtocolError(f"burst: status {status}")
+    words = struct.unpack(f"<{count}I", raw)
+
+    def s10(v):
+        return v - 1024 if v & 512 else v
+    i = [s10((w >> 10) & 1023) for w in words]
+    q = [s10(w & 1023) for w in words]
+    mean_i, mean_q = sum(i) / count, sum(q) / count
+    rms = (sum((a - mean_i) ** 2 + (b - mean_q) ** 2 for a, b in zip(i, q)) / count) ** 0.5
+    print(f"C5_BURST {RATES_MSPS[rate_index]} MS/s, {sent} words: I {min(i)}..{max(i)} (mean {mean_i:.1f}), "
+          f"Q {min(q)}..{max(q)} (mean {mean_q:.1f}), rms {rms:.1f} counts of 512")
+    if path:
+        with open(path, "wb") as f:
+            f.write(struct.pack(f"<{2 * count}h", *[v for pair in zip(i, q) for v in pair]))
+        print(f"  saved to {path}")
+
+
 def usbbench(link, seconds):
     r = link.bench(seconds, 0)
     mbs = r["host_bytes"] / r["seconds"] / 1e6 if r["seconds"] else 0
@@ -144,7 +175,7 @@ def open_native(port, timeout=8.0):
             time.sleep(0.2)
 
 
-def query(port, boot_seconds, dsp=False, usb_seconds=0, tune=None, gain=40, temps=0):
+def query(port, boot_seconds, dsp=False, usb_seconds=0, tune=None, gain=40, temps=0, bursts=None):
     link = open_native(port)
     values = {}
     try:
@@ -159,6 +190,8 @@ def query(port, boot_seconds, dsp=False, usb_seconds=0, tune=None, gain=40, temp
             tune_test(link, tune, gain)
         if temps:
             temp_test(link, temps)
+        for rate_index, count, path in bursts or ():
+            burst(link, rate_index, count, path)
         if dsp:
             dspbench(link)
         if usb_seconds:
@@ -176,6 +209,9 @@ def main():
     ap.add_argument("--no-load", action="store_true", help="do not load, only query")
     ap.add_argument("--tune", type=float, nargs="+", metavar="MHZ", help="tune to these frequencies (C5_SET_LO_KHZ)")
     ap.add_argument("--gain", type=int, default=40, help="gain index for --tune (default 40)")
+    ap.add_argument("--burst", nargs=2, metavar=("RATE_MSPS", "COUNT"), action="append",
+                    help="raw burst from the dump engine at 80/40/20/10/8/4 MS/s (repeatable); after --tune")
+    ap.add_argument("--save", help="save the bursts as interleaved int16 I/Q, PATH-<n>.cs16")
     ap.add_argument("--temp", type=int, default=0, metavar="N", help="read the chip temperature N times, 1 s apart")
     ap.add_argument("--dspbench", action="store_true", help="time the decimator (NB_DSPBENCH)")
     ap.add_argument("--usbbench", type=int, default=0, metavar="SECONDS", help="USB throughput test (NB_BENCH)")
@@ -194,9 +230,11 @@ def main():
         load(bridge, image)
     port = wait_native(args.port, timeout=10.0)
     print(f"native port: {port}")
+    bursts = [(RATES_MSPS.index(int(r)), int(c), f"{args.save}-{n}.cs16" if args.save else None)
+              for n, (r, c) in enumerate(args.burst or [])]
     try:
-        values = query(port, args.boot_seconds, args.dspbench, args.usbbench, args.tune, args.gain, args.temp)
-    except Exception as e:  # noqa: BLE001 - report it, then show what UART0 saw
+        values = query(port, args.boot_seconds, args.dspbench, args.usbbench, args.tune, args.gain, args.temp, bursts)
+    except Exception as e:  # noqa: BLE001 - report it
         values = None
         print(f"no answer: {e}")
     if values is None:

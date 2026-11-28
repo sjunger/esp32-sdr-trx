@@ -124,6 +124,16 @@ static void enable_modem_clocks(void)
     memory_barrier();
 }
 
+/*
+ * A Wi-Fi MAC register that gates the receive samples. The Wi-Fi driver sets
+ * bits 4 and 5 (0x41 -> 0x71 on this chip); without them the dump engine
+ * records one constant word. Found by comparing the registers with a running
+ * Wi-Fi-driver firmware over JTAG and narrowing 137 differing MAC registers
+ * down to this one (milestone 3, measured on the Waveshare board).
+ */
+#define MAC_RX_GATE_REG 0x600A4DD8u
+#define MAC_RX_GATE_BITS 0x30u
+
 /* Receive path of the PHY, in the order the vendor's own RX setup uses:
  * no test tone, PBUS work mode, transmitter off, receiver and its clock on,
  * then the gain. */
@@ -136,17 +146,35 @@ static void receive_path(void)
     phy_pbus_xpd_rx_on(1);
     phy_set_rxclk_en(1);
     apply_gain();
+    REG(MAC_RX_GATE_REG) |= MAC_RX_GATE_BITS;
 }
 
 /* The channel set-up takes any whole MHz above 14 (the 5 GHz path from 4500
- * MHz); a remainder goes to the PLL as a kHz offset. */
+ * MHz); a remainder goes to the PLL as a kHz offset. The channel set-up
+ * leaves the receive path to be set up again: tune() does both, in that
+ * order, and lets the front end settle. */
+#define RX_SETTLE_US 3000u /* as the Zephyr firmware after a retune */
+/*
+ * Measured with a HackRF carrier at 2320.100 MHz (milestone 3): the offset
+ * call moves the LO by only 40/48 of the kHz it is given, as for a 40 MHz
+ * crystal (this board has 48 MHz; the selector phy_param[49] is reported at
+ * boot). The request is scaled up by 48/40 to match. The remaining fixed
+ * error, +16.9 kHz at 2320 MHz (+7.3 ppm), is this board's crystal, corrected
+ * on the host like the S3's (--ppm).
+ */
+#define OFFSET_SCALE_NUM 48
+#define OFFSET_SCALE_DEN 40
 static void tune(uint32_t khz)
 {
     unsigned mhz = khz / 1000u;
     int rest = (int)(khz - mhz * 1000u);
     phy_set_chanfreq(mhz, 0);
-    if (rest)
-        phy_set_rf_freq_offset(phy_param[PHY_PARAM_XTAL], mhz, rest);
+    if (rest) {
+        int scaled = (rest * OFFSET_SCALE_NUM + OFFSET_SCALE_DEN / 2) / OFFSET_SCALE_DEN;
+        phy_set_rf_freq_offset(phy_param[PHY_PARAM_XTAL], mhz, scaled);
+    }
+    receive_path();
+    delay_us(RX_SETTLE_US);
 }
 
 unsigned radio_init(void)
@@ -165,9 +193,9 @@ unsigned radio_init(void)
     }
     phy_wifi_enable_set(1);
     radio_status = ESP_RADIO_OK;
-    receive_path();
     tune(lo_khz);
     boot_mark_value("radio: tuned, kHz", lo_khz);
+    boot_mark_value("radio: phy_param[49] (crystal selector)", phy_param[PHY_PARAM_XTAL]);
     return radio_status;
 }
 
@@ -256,6 +284,15 @@ unsigned radio_set(unsigned op, uint32_t value, uint32_t *effective)
     case TX_OP_TEMP: /* also in the receiver build, as the C5's only temperature source */
         *effective = chip_temperature(value);
         return CTL_OK;
+    case C5_BURST: {
+        unsigned count = value & 0xFFFFu, rate = value >> 16;
+        unsigned status = capture_burst(rate, count);
+        if (status != CTL_OK)
+            return status;
+        serial_write((const void *)C5_BURST_ADDR, 4u * count); /* before the response */
+        *effective = count;
+        return CTL_OK;
+    }
     case ESP_SET_GAIN:
         if (value > AGC_GAIN_MAX_VALID)
             return CTL_BAD_ARGUMENT;

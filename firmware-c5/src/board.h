@@ -39,3 +39,16 @@
  * S3's ESP_SET_LO and ESP_STAT_LO_HZ carry Hz in 32 bits, at most 4294 MHz:
  * the 5 GHz band needs kHz. ESP_STAT_LO_HZ reads 0 while the LO is above that. */
 #define C5_SET_LO_KHZ 0x60   /* receive LO, kHz: 2200..2600 or 4900..5950 MHz; answers the LO in effect, kHz */
+
+/*
+ * Raw bursts from the dump engine (src/capture.c), milestone 3. C5_BURST
+ * takes count | rate index << 16 (with ESP_ARG_HIGH): count 256..16380 I/Q
+ * words, rate index 0..5 = 80, 40, 20, 10, 8, 4 MS/s. The firmware sends the
+ * count raw 32-bit words (little-endian; I in bits 19:10, Q in bits 9:0,
+ * signed 10 bit) and then the response, whose value is the count sent.
+ */
+#define C5_BURST 0x61
+#define C5_BURST_ADDR 0x40830000u /* SRAM block 1, 64 KiB in: where the engine writes */
+#define C5_BURST_MIN 256u
+#define C5_BURST_MAX 16380u
+unsigned capture_burst(unsigned rate_index, unsigned count); /* CTL_* status; words at C5_BURST_ADDR */
