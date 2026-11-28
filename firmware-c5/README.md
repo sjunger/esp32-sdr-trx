@@ -1,16 +1,17 @@
-# ESP32-C5 port: the receiver on 13 cm and 6 cm (experimental)
+# ESP32-C5 port: the receiver on 13 cm and 6 cm, the transmitter on 13 cm (experimental)
 
 The ESP32-C5 has a dual-band Wi-Fi 6 radio (2.4 and 5 GHz). This folder runs **this repository's own firmware** on it: the
 command loop, the packet stream and the control protocol of the ESP32-S3 firmware in [`firmware/`](../firmware/src/main.c), with
 a C5 platform layer, radio bring-up, capture and decimator underneath. `espdr-rx` recognises the C5, loads its image and serves
-it over `rtl_tcp` like the S3, so SDR++ and other `rtl_tcp` clients work unchanged.
+it over `rtl_tcp` like the S3, so SDR++ and other `rtl_tcp` clients work unchanged. `espdr-tx` drives its transmitter
+with the S3's host code and records (measured with an SSB test tone).
 
 | | ESP32-S3 (`firmware/`) | ESP32-C5 (`firmware-c5/`) |
 |---|---|---|
 | Receive | 1.84 to 2.79 GHz | 2.2 to 2.6 GHz and 4.9 to 5.95 GHz (measured with a carrier: 2320 MHz; 5760 MHz tuned) |
 | Stream | 250 or 333 ksps | 250 ksps (500 ksps possible, `R2 = 2`) |
-| Transmit | 2320 to 2450 MHz, `espdr-tx` | not yet |
-| Status | stable (RX), experimental (TX) | experimental receiver, one board tested, macOS host |
+| Transmit | 2320 to 2450 MHz, `espdr-tx` | 2320 to 2450 MHz, `espdr-tx` (measured: 2320.1 MHz, SSB test tone) |
+| Status | stable (RX), experimental (TX) | experimental receiver and transmitter, one board tested, macOS host |
 
 ## What is measured
 
@@ -29,6 +30,10 @@ signal source over cable and 40 dB. All numbers below were measured on this setu
 | Spur | 2320.000 MHz (58 x 40 MHz), mostly from the HackRF, as measured before with another firmware |
 | USB | 1.03 MB/s (`NB_BENCH`, the S3's own throughput test) |
 | Chip temperature | `TX_OP_TEMP`, the S3's encoding and conversion: 20.3 C after start |
+| Transmit session | `espdr-tx -m usb --test-tone 1000` at 2320.1 MHz, 7 to 28 s: **0 underruns**, the end of each session reported by the firmware |
+| Transmit level | `--power 0 / -6 / -12`: **0 / -7.0 / -13.7 dB** (power within 400 Hz of the tone); the DAC does not compress at the port's peak of 240 counts |
+| Transmit spectrum | the tone holds 98 % of the power in the HackRF's 2 MHz; opposite sideband -35 dBc; carrier -17 to -19 dBc and a line 2 kHz above the carrier (-40 dBc at `--power 0`, -25 at `-12`): both come from the host's SSB modulator, as on the S3 (a simulation of its records through this NCO gives the same figures) |
+| Transmit drift | the carrier falls by about 0.2 kHz/s while transmitting, as with the esp-sdr-zephyr firmware on the same board; the thermal correction is not adapted to the C5 yet |
 
 ## Build, load, use
 
@@ -40,7 +45,12 @@ the S3's [`firmware/`](../firmware/src/main.c) must be next to this folder (its 
 make -C firmware-c5                 # firmware-c5/build/iq-source.bin, a RAM image
 espdr-rx                            # finds the C5, loads the image into its RAM, serves rtl_tcp on 127.0.0.1:1234
 espdr-rx --listen 0.0.0.0:1234      # as for the S3; the C5 takes --decim 4 only, gain index 0..89 (default 40)
+make -C firmware-c5 TX=1            # firmware-c5/build-tx/, the image with the transmitter (make images: both)
+espdr-tx -f 2320.1 -m usb -i speech.wav   # as for the S3: finds the C5, loads build-tx, sends
 ```
+
+**Transmit only into a dummy load or over cable with attenuation, and only with a licence for the band.** The DAC is written at
+480 kS/s: expect its replicas at multiples of that rate (not measured here) and filter before any antenna.
 
 The board needs both USB ports connected: the CH343 port loads the image, the native port streams. Nothing is written to the
 flash. **Nothing may be connected to GPIO 0, 1, 3, 4, 5, 7, 10 and 23**: the receive ring drives them at up to 40 MHz.
@@ -59,10 +69,10 @@ bursts (`--burst`, saved as `.cs16`), the gapless stream (`--run`), the decimato
 | Protocol headers, `libc.c` | `firmware/`, unchanged |
 | Start code, memory map | `src/startup.S`, `memory.ld`: RISC-V, one core, the image below the ROM loader's memory |
 | Platform | `src/platform.c`: watchdogs, analog I2C clock, PMU, access permissions, BBPLL and CPU clock, system timer, USB-Serial-JTAG, bring-up messages, trap report |
-| Radio | `src/radio.c`: modem clocks, PHY calibration, receive path, tuning, gain, temperature, the MAC's receive gate |
+| Radio | `src/radio.c`: modem clocks, PHY calibration, receive path, tuning, gain, temperature, the MAC's receive gate; with `TX=1` the transmitter |
 | Capture | `src/capture.c`: raw bursts from the dump engine; the gapless ring over the diagnostic bus, PARLIO and GDMA |
 | Decimator | `src/dsp_c5.c`, with the interface of `firmware/src/dsp.h`: 16-byte boxcar, third-order CIC |
-| Host | `src/espdr/board.py`, `nb.py`, `rtltcp.py`, `cli_rx.py`: chip detection and C5 commands; the S3 paths unchanged |
+| Host | `src/espdr/board.py`, `nb.py`, `rtltcp.py`, `cli_rx.py`: chip detection and C5 commands; `espdr-tx` unchanged but for the C5 image; the S3 paths unchanged |
 
 The ESP32-S3 images do not change: their MD5 sums were checked before and after each switch in `firmware/`.
 
@@ -85,6 +95,7 @@ The ESP32-S3 images do not change: their MD5 sums were checked before and after 
 | Access permissions | | on after the ROM loader; the GDMA cannot read SRAM | switched off, as in a running ESP-IDF application |
 | Modem clocks | always on | gated per power state | ungated as ESP-IDF does |
 | Wi-Fi MAC | not involved | a MAC register gates the samples, and opens the MAC's own receive DMA | gate bit set; the MAC's receive pointers parked on an empty descriptor |
+| Transmitter | the Wi-Fi test tone, steered by the PLL word in frequency and by a gain code in amplitude (polar modulation) | no PLL word: the PHY library tunes | the PHY's tone path turns the transmit chain on and is stopped; an NCO at 480 kS/s writes I and Q into the TX DC register (`0x600A0C08`, bit 26), at each record's frequency offset (1/16 S3 step, 28.6 Hz) and amplitude (the gain code, 0.28 dB a code); the S3's records and `espdr-tx` unchanged |
 | Protocol | | | `C5_SET_LO_KHZ` (0x60), `C5_BURST` (0x61), firmware id `0x49514305`; `TX_OP_TEMP` also in the receiver build |
 
 ## Where the knowledge came from
@@ -93,8 +104,8 @@ The ESP32-S3 images do not change: their MD5 sums were checked before and after 
 |---|---|
 | This repository's S3 firmware and host code | the whole architecture, kept: command loop, protocol, packet stream, host tools, tests |
 | [ESP-IDF v5.5](https://github.com/espressif/esp-idf) (Apache-2.0) | headers, ROM linker scripts, the PHY libraries; the clock, PMU, PVT, eFuse, regi2c, modem-clock and timer sources are compiled from the ESP-IDF installation, not copied here |
-| [esp-sdr-zephyr](https://github.com/cyber-murmel/esp-sdr-zephyr) (GPL-3.0), which ran HAM-Digi's microwave tests on the C5 | the order of the PHY and receive calls, register addresses and values, the diagnostic-bus method (which it credits to ESPsoup); no code taken, everything here written anew |
-| JTAG register dumps, this port's firmware against the running esp-sdr-zephyr firmware | the PMU states, the modem clock gating, the MAC's sample gate (one of 137 differing MAC registers, found by bisection), the access permissions, the MAC's receive pointers |
+| [esp-sdr-zephyr](https://github.com/cyber-murmel/esp-sdr-zephyr) (GPL-3.0), which ran HAM-Digi's microwave tests on the C5 | the order of the PHY and receive calls, register addresses and values, the diagnostic-bus method (which it credits to ESPsoup), the transmit method (tone path on and stopped, then CPU-paced writes of the TX DC register); no code taken, everything here written anew |
+| JTAG register dumps, this port's firmware against the running esp-sdr-zephyr firmware | while transmitting: 99 of 1280 baseband registers differ, none needed (the three likeliest, set by hand, changed nothing); earlier: the PMU states, the modem clock gating, the MAC's sample gate (one of 137 differing MAC registers, found by bisection), the access permissions, the MAC's receive pointers |
 | Measurements on the board | the BBPLL at 576 MHz, the kHz offset, the spectrum's sign, every number in this file |
 
 Found and fixed along the way, each by measurement: the ECO3 ROM addresses; the core voltage at 240 MHz; the analog I2C
@@ -105,7 +116,9 @@ spectrum's sign.
 ## Honest limits
 
 * One board, one macOS host, cable measurements only. Linux is not tested with the C5.
-* No transmitter on the C5 yet (`espdr-tx`); the thermal correction is not tried on the C5 yet.
+* The transmitter is measured at 2320.1 MHz with an SSB test tone only; FM, RTTY and speech are not yet checked with a receiver.
+* The thermal correction (`--thermal`, `--drift`) is the S3's; it is not fitted to the C5 yet.
+* 5 GHz transmit is not offered: `espdr-tx` and the protocol keep to 2320 to 2450 MHz.
 * The CIC's droop is not compensated (the S3's FIR does this); the 333 ksps rate (`--decim 3`) does not exist on the C5.
 * The 4-bit ring limits the dynamic range; its window follows the level measured when a run starts.
 * 6 cm is tuned but not yet measured with a carrier through the stream.
