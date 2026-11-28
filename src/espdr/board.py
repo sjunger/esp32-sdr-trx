@@ -21,7 +21,7 @@ NATIVE = (0x303A, 0x1001)
 
 CTL_BUILD_NARROWBAND, CTL_BUILD_TX = 1, 2   # CTL_INFO argument 3 (firmware/protocol/control.h)
 RX, TX = "rx", "tx"
-S3, C5 = "esp32s3", "esp32c5"               # esptool's chip names; the C5 port lives in firmware-c5/ (receiver only)
+S3, C5 = "esp32s3", "esp32c5"               # esptool's chip names; the C5 port lives in firmware-c5/
 
 
 class BoardError(Exception):
@@ -103,14 +103,13 @@ def image_path(kind, override=None, chip=S3):
         return p
     here = Path(__file__).resolve().parent
     if chip == C5:
-        if kind != RX:
-            raise BoardError("the ESP32-C5 port has no transmitter firmware yet")
-        candidates = [here / "images" / "rx-c5.bin", here.parents[1] / "firmware-c5" / "build" / "iq-source.bin"]
+        build = "build-tx" if kind == TX else "build"
+        candidates = [here / "images" / f"{kind}-c5.bin", here.parents[1] / "firmware-c5" / build / "iq-source.bin"]
         for p in candidates:
             if p.exists():
                 return p
-        raise BoardError(f"no ESP32-C5 receiver image found (looked in {', '.join(str(c.parent) for c in candidates)}); "
-                         "build one with `make -C firmware-c5`")
+        raise BoardError(f"no ESP32-C5 {'transmitter' if kind == TX else 'receiver'} image found (looked in "
+                         f"{', '.join(str(c.parent) for c in candidates)}); build one with `make -C firmware-c5{' TX=1' if kind == TX else ''}`")
     candidates = [here / "images" / f"{kind}.bin", here.parents[1] / "firmware" / f"build-{kind}" / "iq-source.bin"]
     for p in candidates:
         if p.exists():

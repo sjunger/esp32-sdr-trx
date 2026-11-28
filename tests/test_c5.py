@@ -63,8 +63,12 @@ def test_c5_bands_clamp_to_the_nearest():
 
 
 def test_c5_image_is_the_c5_build(tmp_path, monkeypatch):
-    with pytest.raises(board.BoardError, match="no transmitter"):
-        board.image_path(board.TX, chip=board.C5)
+    for kind, build in ((board.RX, "build"), (board.TX, "build-tx")):
+        try:
+            p = board.image_path(kind, chip=board.C5)
+            assert p.parent.name in (build, "images")
+        except board.BoardError as e:
+            assert "make -C firmware-c5" in str(e)
     image = tmp_path / "rx-c5.bin"
     image.write_bytes(b"\xe9")
     assert board.image_path(board.RX, str(image), board.C5) == image

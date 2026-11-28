@@ -110,7 +110,11 @@ spectrum's sign.
 * The 4-bit ring limits the dynamic range; its window follows the level measured when a run starts.
 * 6 cm is tuned but not yet measured with a carrier through the stream.
 
-## Licence
+## Credits and licence
+
+The ESP32-C5 port (this folder, the C5 parts of the host tools and the `ESPDR_C5` switches in `firmware/`) was developed by
+Stefan Junger with Claude (Anthropic) as the coding assistant, on top of Jochen Hammes' ESP32-S3 firmware and host tools and
+h0m3us3r's eSpDR (see [NOTICE](../NOTICE)). Every number in this file was measured.
 
 As the rest of this repository, Zero-Clause BSD. ESP-IDF's sources and vendor libraries are used from the ESP-IDF
 installation at build time and are not part of this repository.

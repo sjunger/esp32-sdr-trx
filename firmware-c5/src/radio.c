@@ -349,3 +349,263 @@ uint32_t radio_stat(unsigned index)
 uint32_t radio_dump_control(void) { return radio_status == ESP_RADIO_OK ? DUMP_CTRL_16MSPS : 0; }
 
 unsigned radio_pairs_per_tick(void) { return 1; }
+
+#ifdef ESPDR_TX
+/*
+ * ---- transmitter (experimental, TX=1 builds) ----------------------------------------------
+ *
+ * The S3's transmit protocol (firmware/protocol/transmit.h) on the C5: the same session, records,
+ * status frames, end reasons and response values, so that espdr-tx drives both. What differs is how
+ * a record reaches the antenna. The S3 steers its PLL word (polar modulation); the C5 plays I/Q
+ * through its transmit DAC: the vendor's CW tone turns the transmit chain on at the LO, stopping the
+ * tone hands the DAC to the "TX DC" register, and the CPU writes that register at 12 samples a
+ * record (480 kS/s at 40 000 records/s) from a numerically controlled oscillator: phase-continuous,
+ * at the record's frequency offset and amplitude. The DAC replicas at multiples of that rate need a
+ * filter before any antenna, as measured before on this chip.
+ */
+#include "transmit.h"
+
+void esp_phy_wifi_tx_tone(uint32_t start, uint32_t chan, uint32_t backoff); /* librftest.a; chan: MHz above 14 */
+
+#define TXDC_REG 0x600A0C08u          /* I 9:0, Q 19:10; bit 26 injects them into the DAC */
+#define TXDC_IQ_MASK 0xFFFFFu
+#define TXDC_INJECT (1u << 26)
+#define TX_TONE_BACKOFF 120u          /* quarter dB: the tone path's attenuation, 30 dB (the weakest setting used so far) */
+#define TX_RING ((volatile uint32_t *)CAPTURE_BANK_BASE) /* 192 KiB: the capture banks, unused while transmitting */
+#define TX_RING_RECORDS (TX_RING_BYTES / TX_RECORD_BYTES)
+#define TX_DAC_RATE 480000u           /* target DAC sample rate; the samples per record follow from the record rate */
+#define TX_AMPLITUDE_MAX 240          /* DAC counts at gain code 64: the TX DC path is linear to about 250 */
+#define TX_WATCHDOG_US 500000u
+#define TX_STATUS_PERIOD_US 5000u
+#define TX_SINE_BITS 10u
+
+static struct {
+    uint32_t lo_hz, rate_hz, limit_s;
+    int32_t drift_hz;
+    uint32_t word;
+    int32_t residual_hz; /* LO the host assumes (the S3's PLL word) minus the LO tuned here */
+    bool prepared;
+} tx = {.rate_hz = 40000, .limit_s = 600};
+
+static int16_t sine[1u << TX_SINE_BITS];           /* sin, Q15 */
+static uint16_t amplitude[TX_GAIN_WEAKEST - TX_GAIN_STRONGEST + 1];
+
+/* Tables without libm: a rotation by 2 pi / 1024 in Q30, and 0.28 dB steps of the S3's gain code. */
+static void tx_tables(void)
+{
+    static bool done;
+    if (done)
+        return;
+    const int64_t c1 = 1073721611, s1 = 6588356; /* cos, sin of 2 pi / 1024, Q30 */
+    int64_t c = 1 << 30, s = 0;
+    for (unsigned k = 0; k < (1u << TX_SINE_BITS); k++) {
+        sine[k] = (int16_t)((s + (1 << 14)) >> 15);
+        int64_t cn = (c * c1 - s * s1) >> 30, sn = (s * c1 + c * s1) >> 30;
+        c = cn;
+        s = sn;
+    }
+    uint32_t a = (uint32_t)TX_AMPLITUDE_MAX << 16;
+    for (unsigned g = 0; g < sizeof(amplitude) / sizeof(amplitude[0]); g++) {
+        amplitude[g] = (uint16_t)((a + 0x8000u) >> 16);
+        a = (uint32_t)(((uint64_t)a * 63457u) >> 16); /* 10^(-0.28 / 20) = 0.96828 */
+    }
+    done = true;
+}
+
+static inline uint32_t dac_word(int32_t i, int32_t q)
+{
+    i = i > 511 ? 511 : i < -511 ? -511 : i;
+    q = q > 511 ? 511 : q < -511 ? -511 : q;
+    return ((uint32_t)i & 0x3FFu) | (((uint32_t)q & 0x3FFu) << 10);
+}
+
+unsigned radio_tx_set(unsigned op, uint32_t arg)
+{
+    switch (op) {
+    case TX_OP_LO:
+        if (arg < TX_MIN_HZ / 100u || arg > TX_MAX_HZ / 100u)
+            return CTL_BAD_ARGUMENT;
+        tx.lo_hz = arg * 100u;
+        return CTL_OK;
+    case TX_OP_RATE:
+        if (arg < 8000 || arg > 40000)
+            return CTL_BAD_ARGUMENT;
+        tx.rate_hz = arg;
+        return CTL_OK;
+    case TX_OP_DRIFT:
+        tx.drift_hz = (int16_t)arg;
+        return tx.drift_hz >= -2000 && tx.drift_hz <= 2000 ? CTL_OK : CTL_BAD_ARGUMENT;
+    case TX_OP_LIMIT:
+        if (arg < 1 || arg > 3600)
+            return CTL_BAD_ARGUMENT;
+        tx.limit_s = arg;
+        return CTL_OK;
+    default:
+        return CTL_UNKNOWN_OP;
+    }
+}
+
+uint32_t radio_tx_temp(unsigned range) { return chip_temperature(range); }
+
+/*
+ * Prepares the carrier, still off: the transmit chain on at the LO's MHz (the tone path tunes the
+ * whole MHz itself), the kHz rest as in tune(), the tone stopped so that the DAC takes our words.
+ * Answers the PLL word the S3 would program, which espdr-tx checks; the NCO adds the difference
+ * between that word's frequency and the LO tuned here.
+ */
+unsigned radio_tx_begin(uint32_t *word)
+{
+    tx.prepared = false;
+    if (tx.lo_hz < TX_MIN_HZ || tx.lo_hz > TX_MAX_HZ)
+        return CTL_BAD_ARGUMENT;
+    if (radio_status != ESP_RADIO_OK)
+        return CTL_NOT_READY;
+    tx_tables();
+    uint32_t w = (uint32_t)(((uint64_t)tx.lo_hz * 65536u + 15000000u) / 30000000u) - 32u * 65536u;
+    uint64_t word_hz = ((uint64_t)(w + 32u * 65536u) * 30000000u + 32768u) / 65536u;
+    uint32_t khz = (uint32_t)((word_hz + 500u) / 1000u);
+    unsigned mhz = khz / 1000u;
+    int rest = (int)(khz - mhz * 1000u);
+    tx.residual_hz = (int32_t)((int64_t)word_hz - (int64_t)khz * 1000);
+    esp_phy_wifi_tx_tone(1, mhz, TX_TONE_BACKOFF);
+    phy_stop_tx_tone(1);
+    if (rest)
+        phy_set_rf_freq_offset(phy_param[PHY_PARAM_XTAL], mhz, rest);
+    tx.word = w;
+    *word = w;
+    tx.prepared = true;
+    return CTL_OK;
+}
+
+static inline void tx_pull_byte(volatile uint32_t *ring, uint32_t *head, uint32_t tail, uint32_t *stage, unsigned *count,
+                                uint32_t *last_rx)
+{
+    int c = serial_read();
+    if (c < 0)
+        return;
+    *stage |= (uint32_t)c << (8 * *count);
+    *last_rx = cpu_cycles();
+    if (++*count == TX_RECORD_BYTES) {
+        uint32_t next = *head + 1 == TX_RING_RECORDS ? 0 : *head + 1;
+        if (next != tail) { /* a full ring drops: the host keeps to the fill level */
+            ring[*head] = *stage;
+            *head = next;
+        }
+        *stage = 0;
+        *count = 0;
+    }
+}
+
+static inline uint32_t sat8(uint32_t v) { return v > 255 ? 255 : v; }
+
+static void tx_status(uint32_t seq, uint32_t fill, uint32_t underruns, uint32_t late, bool carrier)
+{
+    uint8_t f[TX_STATUS_BYTES] = {TX_STATUS_MAGIC, (uint8_t)seq, (uint8_t)fill, (uint8_t)(fill >> 8),
+                                  (uint8_t)sat8(underruns), (uint8_t)sat8(late), carrier ? TX_STATUS_CARRIER : 0, 0};
+    f[7] = (uint8_t)(0x100 - (f[0] + f[1] + f[2] + f[3] + f[4] + f[5] + f[6]));
+    serial_try_write(f, sizeof(f));
+}
+
+uint32_t radio_tx_run(void)
+{
+    volatile uint32_t *ring = TX_RING;
+    uint32_t head = 0, tail = 0, stage = 0, underruns = 0, late = 0, last_rx = cpu_cycles(), seq = 0;
+    unsigned staged = 0, reason = TX_END_REQUESTED;
+    bool ended = false, carrier = false;
+    const uint32_t mhz = cpu_mhz();
+    uint32_t status_due = cpu_cycles(), started = status_due;
+
+    /* the prefill, or a short clip that already carries the end record */
+    for (;;) {
+        tx_pull_byte(ring, &head, tail, &stage, &staged, &last_rx);
+        uint32_t fill = head >= tail ? head - tail : head + TX_RING_RECORDS - tail;
+        if (fill >= TX_PREFILL)
+            break;
+        if (fill && ((ring[(head ? head : TX_RING_RECORDS) - 1] >> 24) & TX_FLAG_END))
+            break;
+        if (cpu_cycles() - started > 3000000u * mhz) {
+            reason = TX_END_WATCHDOG;
+            ended = true;
+            break;
+        }
+        if ((int32_t)(cpu_cycles() - status_due) >= 0) {
+            tx_status(seq++, fill, 0, 0, false);
+            status_due += TX_STATUS_PERIOD_US * mhz;
+        }
+    }
+
+    const uint32_t orig = REG(TXDC_REG);
+    if (!ended) {
+        const uint32_t per_record = (TX_DAC_RATE + tx.rate_hz / 2) / tx.rate_hz;
+        const uint32_t dac_rate = tx.rate_hz * per_record;
+        const uint32_t period = (uint32_t)(((uint64_t)mhz * 1000000u) / dac_rate);
+        /* Phase increment per DAC sample for 1/16 of an S3 PLL step (30 MHz / 2^20 = 28.61 Hz), Q16, and for 1 Hz. */
+        const int64_t inc_per_step16 = (int64_t)(((uint64_t)30000000u << 28) / dac_rate);  /* 2^32 / 2^20 * 2^16 */
+        const int64_t inc_per_hz = (int64_t)(((uint64_t)1 << 48) / dac_rate);              /* 2^32 * 2^16 */
+        /* Drift correction at switch-on, decaying with time constant 32768 / rate s, as on the S3. Q16 Hz. */
+        int64_t drift = -(int64_t)tx.drift_hz << 16;
+        const uint32_t upper = (orig & ~TXDC_IQ_MASK) | TXDC_INJECT;
+        uint32_t phase = 0, record = (uint32_t)TX_GAIN_WEAKEST << 16, played = 0, k = 0, status_count = 0;
+        const uint32_t total = tx.limit_s * tx.rate_hz, status_every = tx.rate_hz / 200u;
+        uint32_t inc = 0, a = amplitude[TX_GAIN_WEAKEST - TX_GAIN_STRONGEST];
+        uint32_t next_word = upper | dac_word(0, 0);
+        carrier = true;
+        uint32_t target = cpu_cycles() + period;
+        while (!ended) {
+            if ((int32_t)(cpu_cycles() - target) > (int32_t)period)
+                late++;
+            while ((int32_t)(cpu_cycles() - target) < 0)
+                ;
+            REG(TXDC_REG) = next_word;
+            target += period;
+            tx_pull_byte(ring, &head, tail, &stage, &staged, &last_rx);
+            if (k == 0) { /* the next record */
+                if (tail != head) {
+                    record = ring[tail];
+                    tail = tail + 1 == TX_RING_RECORDS ? 0 : tail + 1;
+                    if ((record >> 24) & TX_FLAG_END)
+                        ended = true;
+                } else {
+                    underruns++;
+                    if (cpu_cycles() - last_rx > TX_WATCHDOG_US * mhz) {
+                        reason = TX_END_WATCHDOG;
+                        break;
+                    }
+                }
+                unsigned g = (record >> 16) & 0xFF;
+                g = g < TX_GAIN_STRONGEST ? TX_GAIN_STRONGEST : g > TX_GAIN_WEAKEST ? TX_GAIN_WEAKEST : g;
+                a = amplitude[g - TX_GAIN_STRONGEST];
+                int32_t steps16 = (int16_t)(record & 0xFFFF);
+                steps16 = steps16 > 16 * TX_MAX_STEPS ? 16 * TX_MAX_STEPS : steps16 < -16 * TX_MAX_STEPS ? -16 * TX_MAX_STEPS : steps16;
+                drift -= drift >> 15;
+                int64_t inc64 = (int64_t)steps16 * inc_per_step16 + ((((int64_t)tx.residual_hz << 16) + drift) >> 16) * inc_per_hz;
+                inc = (uint32_t)(inc64 >> 16);
+                played++;
+                if (played >= total) {
+                    reason = TX_END_LIMIT;
+                    ended = true;
+                }
+                if (++status_count >= status_every) {
+                    status_count = 0;
+                    uint32_t fill = head >= tail ? head - tail : head + TX_RING_RECORDS - tail;
+                    tx_status(seq++, fill, underruns, late, true);
+                }
+            }
+            if (++k == per_record)
+                k = 0;
+            phase += inc;
+            unsigned idx = phase >> (32 - TX_SINE_BITS);
+            int32_t s = sine[idx], c = sine[(idx + (1u << (TX_SINE_BITS - 2))) & ((1u << TX_SINE_BITS) - 1)];
+            next_word = upper | dac_word((int32_t)(c * (int32_t)a) >> 15, (int32_t)(s * (int32_t)a) >> 15);
+        }
+    }
+
+    REG(TXDC_REG) = orig;
+    esp_phy_wifi_tx_tone(0, tx.lo_hz / 1000000u, TX_TONE_BACKOFF);
+    if (radio_status == ESP_RADIO_OK)
+        tune(lo_khz); /* back to receive at the frequency in use */
+    tx.prepared = false;
+    (void)carrier;
+    return (uint32_t)reason << 24 | sat8(underruns) << 16 | (late > 0xFFFF ? 0xFFFF : late);
+}
+#endif

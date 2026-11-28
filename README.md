@@ -141,5 +141,6 @@ The [research branch](https://github.com/jochenhammes/esp32-sdr-trx/tree/researc
 
 Built on [eSpDR](https://github.com/h0m3us3r/eSpDR) by h0m3us3r, who found how to read the ESP32-S3's undocumented radio dump path and wrote the
 firmware around it; see [NOTICE](NOTICE). This project's additions (the on-chip decimator, USB stream, flash boot, the `rtl_tcp` bridge, the
-transmitter, the tools and the documentation) were developed by Jochen Hammes with Claude (Anthropic) as the coding assistant. Every number in the
+transmitter, the tools and the documentation) were developed by Jochen Hammes with Claude (Anthropic) as the coding assistant. The ESP32-C5 port
+([`firmware-c5/`](firmware-c5/README.md) and its parts of the host tools) was developed by Stefan Junger, also with Claude. Every number in the
 documentation was measured. Zero-Clause BSD licence ([LICENSE](LICENSE)). Not affiliated with or endorsed by Espressif.

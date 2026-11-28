@@ -9,7 +9,12 @@ CROSS ?= riscv32-esp-elf-
 ESPTOOL ?= esptool.py
 # CPU_MHZ=160 builds a 160 MHz image into build-160 (default 240 MHz, build/).
 CPU_MHZ ?= 240
-ifeq ($(CPU_MHZ),240)
+# TX=1 adds the experimental transmitter (protocol/transmit.h) in build-tx/, as in firmware/.
+TX ?= 0
+ifeq ($(TX),1)
+BUILD ?= build-tx
+TX_FLAGS := -DESPDR_TX=1
+else ifeq ($(CPU_MHZ),240)
 BUILD ?= build
 else
 BUILD ?= build-$(CPU_MHZ)
@@ -54,7 +59,7 @@ SDK_INCLUDES := -I. $(addprefix -I$(IDF)/,$(SDK_INCLUDE_DIRS))
 COMMON_FLAGS := -g $(ARCH_FLAGS) -ffunction-sections -fdata-sections
 APP_CFLAGS := $(COMMON_FLAGS) -O3 -std=gnu11 -ffreestanding -fno-builtin \
 	-fno-tree-loop-distribute-patterns -Wall -Wextra -Werror \
-	-DESPDR_C5=1 -DESPDR_NARROWBAND=1 -DCPU_MHZ=$(CPU_MHZ) $(EXTRA_CFLAGS) $(APP_INCLUDES)
+	-DESPDR_C5=1 -DESPDR_NARROWBAND=1 -DCPU_MHZ=$(CPU_MHZ) $(TX_FLAGS) $(EXTRA_CFLAGS) $(APP_INCLUDES)
 # ESP-IDF sources, compiled as ESP-IDF compiles them for its bootloader.
 SDK_CFLAGS := $(COMMON_FLAGS) -Os -std=gnu17 -freorder-blocks -fstrict-volatile-bitfields \
 	-fno-builtin-memcpy -fno-builtin-memset -fno-builtin-bzero \
@@ -104,7 +109,7 @@ LINKER_SCRIPTS := -T memory.ld -T $(ROM_LD)/esp32c5.rom.ld -T $(BUILD)/rom-libc.
 	-T $(IDF)/soc/esp32c5/ld/esp32c5.peripherals.ld
 LIBRARIES := $(IDF)/esp_phy/lib/esp32c5/libphy.a $(IDF)/esp_phy/lib/esp32c5/librftest.a -lgcc
 
-.PHONY: all clean
+.PHONY: all clean images
 .DEFAULT_GOAL := all
 all: $(BUILD)/iq-source.bin
 
@@ -158,3 +163,8 @@ $(BUILD) $(BUILD)/sdk $(BUILD)/shared:
 
 clean:
 	rm -rf $(BUILD)
+
+# Both images: the receiver (build) and the one with the transmitter (build-tx).
+images:
+	$(MAKE) TX=0
+	$(MAKE) TX=1
