@@ -22,6 +22,20 @@ from . import nb
 HEADER = b"RTL0" + struct.pack(">II", 5, 29)  # "R820T" tuner with 29 gain steps: what clients expect to see
 SRC_RATES = {3: 1e6 / 3, 4: 250_000.0}        # ESP output per --decim
 LO_MIN, LO_MAX = 1_841_666_667, 2_790_000_000  # ESP tuning range, Hz (ESP_LO_MIN_HZ / ESP_LO_MAX_HZ in protocol/control.h)
+# The ESP32-C5 port (firmware-c5/): the 2.4 GHz path and the 5 GHz path, Hz.
+C5_BANDS = ((2_200_000_000, 2_600_000_000), (4_900_000_000, 5_950_000_000))
+
+
+def lo_bands(chip):
+    return C5_BANDS if chip == "esp32c5" else ((LO_MIN, LO_MAX),)
+
+
+def clamp_lo(f, chip="esp32s3"):
+    """f, or the nearest frequency inside the chip's tuning range."""
+    bands = lo_bands(chip)
+    if any(lo <= f <= hi for lo, hi in bands):
+        return f
+    return min((min(hi, max(lo, f)) for lo, hi in bands), key=lambda g: abs(g - f))
 # R820T gain table in tenths of a dB, for rtl_tcp's "set gain by index"
 GAINS_TENTHS = (0, 9, 14, 27, 37, 77, 87, 125, 144, 157, 166, 197, 207, 229, 254, 280, 297, 328, 338, 364, 372,
                 386, 402, 421, 434, 439, 445, 480, 496)
@@ -218,8 +232,9 @@ class Session:
 
 # --- bridge -----------------------------------------------------------------------------------------------
 class Bridge:
-    def __init__(self, open_link, listen, ppm=0.0, gain=60, gain_range=(30, 80), dc_block=True, decim=4):
+    def __init__(self, open_link, listen, ppm=0.0, gain=60, gain_range=(30, 80), dc_block=True, decim=4, chip="esp32s3"):
         self.open_link = open_link
+        self.chip = chip
         self.decim, self.src_rate = decim, SRC_RATES[decim]
         self.base_ppm = ppm  # --ppm: this unit's crystal; a client's ppm command adds to it
         self.params = Params(2_400_000_000, ppm, gain, 2_400_000)
@@ -244,9 +259,11 @@ class Bridge:
     def command(self, cmd, param):
         if cmd == CMD_FREQ:
             f = int(param)
-            if not LO_MIN <= f <= LO_MAX:
-                log(f"frequency {f / 1e6:.3f} MHz is outside the ESP's {LO_MIN / 1e9:.2f}-{LO_MAX / 1e9:.2f} GHz range")
-                f = min(LO_MAX, max(LO_MIN, f))
+            g = clamp_lo(f, self.chip)
+            if g != f:
+                ranges = " and ".join(f"{lo / 1e9:.2f}-{hi / 1e9:.2f}" for lo, hi in lo_bands(self.chip))
+                log(f"frequency {f / 1e6:.3f} MHz is outside the ESP's {ranges} GHz range")
+                f = g
             self.params.set(freq=f)
         elif cmd == CMD_RATE:
             self.params.set(rate=int(param))
@@ -314,7 +331,7 @@ class Bridge:
             try:
                 lo = nb.configure_receiver(link, hw_freq, self.decim, nb.FORMATS["cs8"], 4, gain)
             except nb.CommandError as e:
-                if e.op != nb.ESP_SET_LO:
+                if e.op not in (nb.ESP_SET_LO, nb.C5_SET_LO_KHZ):
                     raise
                 log(f"the ESP refused {freq / 1e6:.3f} MHz ({e}); staying at {self.last_good / 1e6:.3f} MHz")
                 self.params.set(freq=self.last_good)

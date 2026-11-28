@@ -21,6 +21,7 @@ NATIVE = (0x303A, 0x1001)
 
 CTL_BUILD_NARROWBAND, CTL_BUILD_TX = 1, 2   # CTL_INFO argument 3 (firmware/protocol/control.h)
 RX, TX = "rx", "tx"
+S3, C5 = "esp32s3", "esp32c5"               # esptool's chip names; the C5 port lives in firmware-c5/ (receiver only)
 
 
 class BoardError(Exception):
@@ -54,27 +55,29 @@ def find_native(hint=None):
         return hint
     found = native_ports()
     if len(found) > 1:
-        raise BoardError(f"several ESP32-S3 boards found ({', '.join(found)}); choose one with --port")
+        raise BoardError(f"several ESP32 boards found ({', '.join(found)}); choose one with --port")
     return found[0] if found else None
 
 
-def probe(port, timeout=1.5):
-    """Asks the firmware on `port` what it is: returns its build flags (CTL_BUILD_*), or None if nothing sensible answers."""
+def probe_chip(port, timeout=1.5):
+    """Asks the firmware on `port` what it is: returns (chip, build flags CTL_BUILD_*), or (None, None) if nothing
+    sensible answers. The chip comes from the firmware id: the S3's or the C5 port's (firmware-c5/)."""
     import serial
     try:
         link = nb.open_link(port)
     except (serial.SerialException, OSError):
-        return None
+        return None, None
     try:
         link.send(nb.CTL_INFO, 0)
         status, fid = link._response(nb.CTL_INFO, timeout=timeout)
-        if status != 0 or fid != nb.FIRMWARE_ID:
-            return None
+        chip = nb.CHIP_OF_ID.get(fid) if status == 0 else None
+        if chip is None:
+            return None, None
         link.send(nb.CTL_INFO, 3)
         status, flags = link._response(nb.CTL_INFO, timeout=timeout)
-        return flags if status == 0 else CTL_BUILD_NARROWBAND   # a receiver image from before the flags existed
+        return chip, (flags if status == 0 else CTL_BUILD_NARROWBAND)   # a receiver image from before the flags existed
     except nb.ProtocolError:
-        return None
+        return None, None
     finally:
         try:
             link.ser.close()
@@ -82,11 +85,16 @@ def probe(port, timeout=1.5):
             pass
 
 
+def probe(port, timeout=1.5):
+    """Asks the firmware on `port` what it is: returns its build flags (CTL_BUILD_*), or None if nothing sensible answers."""
+    return probe_chip(port, timeout)[1]
+
+
 def kind_of(flags):
     return None if flags is None else TX if flags & CTL_BUILD_TX else RX
 
 
-def image_path(kind, override=None):
+def image_path(kind, override=None, chip=S3):
     """The firmware image of this package (or `override`, or a build in a source tree)."""
     if override:
         p = Path(override)
@@ -94,6 +102,15 @@ def image_path(kind, override=None):
             raise BoardError(f"{p}: no such file")
         return p
     here = Path(__file__).resolve().parent
+    if chip == C5:
+        if kind != RX:
+            raise BoardError("the ESP32-C5 port has no transmitter firmware yet")
+        candidates = [here / "images" / "rx-c5.bin", here.parents[1] / "firmware-c5" / "build" / "iq-source.bin"]
+        for p in candidates:
+            if p.exists():
+                return p
+        raise BoardError(f"no ESP32-C5 receiver image found (looked in {', '.join(str(c.parent) for c in candidates)}); "
+                         "build one with `make -C firmware-c5`")
     candidates = [here / "images" / f"{kind}.bin", here.parents[1] / "firmware" / f"build-{kind}" / "iq-source.bin"]
     for p in candidates:
         if p.exists():
@@ -105,8 +122,8 @@ def image_path(kind, override=None):
 VERBOSE = False     # set by the command lines' -v: show esptool's own output
 
 
-def _esptool(args, what):
-    cmd = [sys.executable, "-m", "esptool", "--chip", "esp32s3"] + args
+def _esptool(args, what, chip=S3):
+    cmd = [sys.executable, "-m", "esptool", "--chip", chip] + args
     try:
         if VERBOSE:
             rc = subprocess.call(cmd)
@@ -132,9 +149,30 @@ def _wait_native(timeout=10.0):
     return None
 
 
-def load_ram(kind, bridge=None, native=False, image=None, log=print):
-    """Loads the image into the chip's RAM and waits for the native port; returns its device name."""
-    path = image_path(kind, image)
+def detect_chip(bridge=None, native=False):
+    """Which chip the board has, from its ROM loader (esptool --chip auto): S3 or C5. Resets the chip into the loader."""
+    if native:
+        found = native_ports()
+        port, before = (found[0] if len(found) == 1 else None), "usb-reset"
+    else:
+        port, before = find_bridge(bridge), "default-reset"
+    if not port:
+        return S3   # load_ram() reports the missing port
+    cmd = [sys.executable, "-m", "esptool", "--chip", "auto", "--port", port, "--before", before, "--after", "no-reset",
+           "--no-stub", "chip-id"]
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True).stdout or ""
+    except OSError as e:
+        raise BoardError(f"cannot run esptool: {e}")
+    return C5 if "ESP32-C5" in out else S3
+
+
+def load_ram(kind, bridge=None, native=False, image=None, log=print, chip=None):
+    """Loads the image into the chip's RAM and waits for the native port; returns its device name.
+    chip: S3 or C5; None asks the board's ROM loader first."""
+    if chip is None:
+        chip = detect_chip(bridge, native)
+    path = image_path(kind, image) if chip == S3 else image_path(kind, image, chip)
     if native:
         found = native_ports()
         if len(found) != 1:
@@ -147,8 +185,10 @@ def load_ram(kind, bridge=None, native=False, image=None, log=print):
                              "second USB-C port) as well, or put a board with only the native port in download mode (hold BOOT, "
                              "tap RESET) and use --native.")
         before = "default-reset"
-    log(f"loading the {'transmitter' if kind == TX else 'receiver'} firmware into RAM through {port} (about 8 s) ...")
-    _esptool(["--port", port, "--before", before, "--after", "no-reset", "--no-stub", "load-ram", str(path)], "loading the image")
+    log(f"loading the {'transmitter' if kind == TX else 'receiver'} firmware{' for the ESP32-C5' if chip == C5 else ''} "
+        f"into RAM through {port} (about 8 s) ...")
+    _esptool(["--port", port, "--before", before, "--after", "no-reset", "--no-stub", "load-ram", str(path)], "loading the image",
+             chip)
     native_port = _wait_native()
     if not native_port:
         raise BoardError("the image was loaded, but no native USB port (303a:1001) appeared. Connect the board's native USB port "
@@ -200,10 +240,11 @@ def reset(bridge=None):
     return True
 
 
-def ensure(kind, port=None, bridge=None, load="auto", native=False, image=None, log=print):
+def ensure(kind, port=None, bridge=None, load="auto", native=False, image=None, log=print, chip=None):
     """Makes sure that the firmware of `kind` (RX or TX) runs on the board and returns the native port's name.
 
-    load: "auto" loads when another firmware (or none) answers, "never" only checks, "always" loads in any case."""
+    load: "auto" loads when another firmware (or none) answers, "never" only checks, "always" loads in any case.
+    chip: S3 or C5 for loading; None asks the board's ROM loader (load_ram())."""
     found = find_native(port)
     state = None
     if found and load != "always":
@@ -217,7 +258,7 @@ def ensure(kind, port=None, bridge=None, load="auto", native=False, image=None, 
         raise BoardError(f"{what}; run without --no-load to load the right firmware")
     if state and state != kind:
         log(f"the {'transmitter' if state == TX else 'receiver'} firmware is running; replacing it")
-    new = load_ram(kind, bridge=bridge, native=native, image=image, log=log)
+    new = load_ram(kind, bridge=bridge, native=native, image=image, log=log, chip=chip)
     flags = probe(new, timeout=3.0)
     if kind_of(flags) != kind:
         raise BoardError(f"the {kind} firmware was loaded, but {new} does not answer as one. Unplug and replug the board and try again.")

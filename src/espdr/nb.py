@@ -38,6 +38,10 @@ ESP_STAT_SERVICE_MAX0, ESP_STAT_SERVICE_MAX1, ESP_STAT_RADIO = 11, 12, 13
 NB_STAT_DROPPED, NB_STAT_FIFO_PEAK, NB_STAT_SLIPS = 32, 33, 34
 CTL_OK, CTL_UNKNOWN_OP, CTL_BAD_ARGUMENT, CTL_BUSY, CTL_NOT_READY, CTL_RUN_FAILED, CTL_FAILED = 0, 1, 2, 3, 4, 5, 6
 FIRMWARE_ID = 0x49515306  # CTL_ESP_FIRMWARE_ID in protocol/control.h
+FIRMWARE_ID_C5 = 0x49514305  # the ESP32-C5 port's id (firmware-c5/src/board.h)
+CHIP_OF_ID = {FIRMWARE_ID: "esp32s3", FIRMWARE_ID_C5: "esp32c5"}
+C5_SET_LO_KHZ = 0x60  # the C5's LO in kHz: ESP_SET_LO's Hz in 32 bits end at 4294 MHz (firmware-c5/src/board.h)
+C5_GAIN_MAX = 89      # the C5's highest gain index
 FAIL_NAMES = {1: "bank ownership changed", 2: "late poll", 3: "late switch", 4: "unit end not found",
               5: "unit start not found", 6: "bad unit length", 7: "bank still busy (DSP too slow)",
               8: "next bank prepared too late (DSP too slow)", 9: "radio init failed"}
@@ -310,18 +314,31 @@ def open_link(port):
 
 
 def check_firmware(link):
+    """Checks for a narrowband receiver with a working radio; returns the chip ("esp32s3" or "esp32c5"), also kept
+    in link.chip for configure_receiver()."""
     _, fid = link.command(CTL_INFO, 0)
-    if fid != FIRMWARE_ID:
+    chip = CHIP_OF_ID.get(fid)
+    if chip is None:
         raise ProtocolError(f"unexpected firmware id 0x{fid:08X}")
+    link.chip = chip
     status, _ = link.command(NB_SET_FORMAT, 1, allow=(CTL_OK, CTL_UNKNOWN_OP))
     if status == CTL_UNKNOWN_OP:
         raise ProtocolError("this is not the narrowband firmware (build with NARROWBAND=1)")
     if link.stat(ESP_STAT_RADIO) != 0:
-        raise ProtocolError("radio initialisation failed on the ESP32-S3")
+        raise ProtocolError(f"radio initialisation failed on the {'ESP32-C5' if chip == 'esp32c5' else 'ESP32-S3'}")
+    return chip
 
 
 def configure_receiver(link, freq, decim, fmt, shift, gain):
     """Programs the radio and the decimator; returns the LO the ESP actually settled on, in Hz."""
+    if getattr(link, "chip", "esp32s3") == "esp32c5":
+        # The C5 has no rate or width setting (its ring is fixed), tunes in kHz, and its gain index ends at 89.
+        _, khz = link.command(C5_SET_LO_KHZ, int(round(freq / 1e3)))
+        link.command(ESP_SET_GAIN, min(int(gain), C5_GAIN_MAX))
+        link.command(NB_SET_DECIM, decim)
+        link.command(NB_SET_FORMAT, fmt)
+        link.command(NB_SET_OUTSHIFT, shift)
+        return khz * 1000
     link.command(ESP_SET_RATE, ESP_RATE_16M)
     link.command(ESP_SET_WIDTH, 20)
     _, lo = link.command(ESP_SET_LO, int(round(freq)))

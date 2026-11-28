@@ -12,6 +12,7 @@
  *      have_prev = 0 starts it afresh (the first three outputs are dropped).
  *   3. Scaled to raw 10-bit counts times 16, then shifted out: cs16 by
  *      `shift`, cs8 by `shift + 2` (the default shift 4 gives counts / 4).
+ *   4. Q negated: the stream carries LO minus RF, as the S3's does.
  * The CIC's droop over the passband is not compensated yet.
  *
  * The 16-byte sum works on whole words: flipping the top bit of every nibble
@@ -103,7 +104,9 @@ static __attribute__((noinline)) unsigned run(const dsp_config *cfg, const uint3
             cic.settle--;
             continue;
         }
-        int32_t oi = scaled((int32_t)vi, shift), oq = scaled((int32_t)vq, shift);
+        /* -Q: the stream carries LO minus RF like the S3's (docs/internals.md; espdr-rx conjugates it); the C5's
+         * radio delivers RF minus LO. */
+        int32_t oi = scaled((int32_t)vi, shift), oq = -scaled((int32_t)vq, shift);
         if (cs8) {
             oi = oi > 127 ? 127 : oi < -128 ? -128 : oi;
             oq = oq > 127 ? 127 : oq < -128 ? -128 : oq;

@@ -1,4 +1,5 @@
-"""espdr-rx: use an ESP32-S3 board as a receiver for SDR++ and other rtl_tcp programs (1.84 .. 2.79 GHz, 250 or 333 ksps)."""
+"""espdr-rx: use an ESP32-S3 board as a receiver for SDR++ and other rtl_tcp programs (1.84 .. 2.79 GHz, 250 or 333 ksps).
+An ESP32-C5 board (firmware-c5/, experimental) receives 2.2 .. 2.6 and 4.9 .. 5.95 GHz at 250 ksps."""
 import argparse
 import sys
 
@@ -28,9 +29,10 @@ def build_parser():
                      help="4: 250 ksps from the radio, +-100 kHz usable (default); 3: 333 ksps, +-133 kHz usable")
     srv.add_argument("--ppm", type=float, default=0.0, metavar="PPM",
                      help="this board's crystal error, positive if it runs fast (a client's ppm setting adds to it)")
-    srv.add_argument("--gain", type=int, default=60, metavar="N", help="gain selector 0..127 until the client sets one (default 60)")
-    srv.add_argument("--gain-min", type=int, default=30, metavar="N", help="selector for a client gain of 0 dB (default 30)")
-    srv.add_argument("--gain-max", type=int, default=80, metavar="N", help="selector for a client gain of 49.6 dB (default 80)")
+    srv.add_argument("--gain", type=int, metavar="N",
+                     help="gain selector 0..127 until the client sets one (default 60; ESP32-C5: index 0..89, default 40)")
+    srv.add_argument("--gain-min", type=int, metavar="N", help="selector for a client gain of 0 dB (default 30; C5: 20)")
+    srv.add_argument("--gain-max", type=int, metavar="N", help="selector for a client gain of 49.6 dB (default 80; C5: 80)")
     srv.add_argument("--no-dc-block", action="store_true", help="keep the radio's DC offset")
     brd = p.add_argument_group("board")
     brd.add_argument("--port", metavar="DEVICE", help="the board's native USB port (default: find it)")
@@ -64,10 +66,17 @@ def run(args):
         nb.check_firmware(link)
         return link
 
-    bridge = rtltcp.Bridge(open_link, (host, port), ppm=args.ppm, gain=args.gain, gain_range=(args.gain_min, args.gain_max),
-                           dc_block=not args.no_dc_block, decim=args.decim)
+    chip = board.probe_chip(native_port, timeout=3.0)[0] or board.S3
+    c5 = chip == board.C5
+    if c5 and args.decim != 4:
+        raise SystemExit("espdr-rx: the ESP32-C5 delivers 250 ksps only (--decim 4)")
+    gain = args.gain if args.gain is not None else (40 if c5 else 60)
+    gain_range = (args.gain_min if args.gain_min is not None else (20 if c5 else 30),
+                  args.gain_max if args.gain_max is not None else 80)
+    bridge = rtltcp.Bridge(open_link, (host, port), ppm=args.ppm, gain=gain, gain_range=gain_range,
+                           dc_block=not args.no_dc_block, decim=args.decim, chip=chip)
     rate = rtltcp.SRC_RATES[args.decim] / 1e3
-    rtltcp.log(f"espdr-rx {__version__}: receiver on {native_port}; rtl_tcp server on {bridge.address[0]}:{bridge.address[1]}, "
+    rtltcp.log(f"espdr-rx {__version__}: {'ESP32-C5' if c5 else 'ESP32-S3'} receiver on {native_port}; rtl_tcp server on {bridge.address[0]}:{bridge.address[1]}, "
                f"{rate:.0f} ksps, ppm {args.ppm:g}. In SDR++ choose RTL-TCP and press play. Ctrl-C ends.")
     try:
         bridge.run()
