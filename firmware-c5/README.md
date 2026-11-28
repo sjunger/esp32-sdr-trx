@@ -1,0 +1,116 @@
+# ESP32-C5 port: the receiver on 13 cm and 6 cm (experimental)
+
+The ESP32-C5 has a dual-band Wi-Fi 6 radio (2.4 and 5 GHz). This folder runs **this repository's own firmware** on it: the
+command loop, the packet stream and the control protocol of the ESP32-S3 firmware in [`firmware/`](../firmware/src/main.c), with
+a C5 platform layer, radio bring-up, capture and decimator underneath. `espdr-rx` recognises the C5, loads its image and serves
+it over `rtl_tcp` like the S3, so SDR++ and other `rtl_tcp` clients work unchanged.
+
+| | ESP32-S3 (`firmware/`) | ESP32-C5 (`firmware-c5/`) |
+|---|---|---|
+| Receive | 1.84 to 2.79 GHz | 2.2 to 2.6 GHz and 4.9 to 5.95 GHz (measured with a carrier: 2320 MHz; 5760 MHz tuned) |
+| Stream | 250 or 333 ksps | 250 ksps (500 ksps possible, `R2 = 2`) |
+| Transmit | 2320 to 2450 MHz, `espdr-tx` | not yet |
+| Status | stable (RX), experimental (TX) | experimental receiver, one board tested, macOS host |
+
+## What is measured
+
+One board, a Waveshare ESP32-C5-WIFI6-KIT-N32R8-U (chip revision v1.2), a MacBook (Apple Silicon) as host, a HackRF One as
+signal source over cable and 40 dB. All numbers below were measured on this setup.
+
+| | Result |
+|---|---|
+| CPU clock | 240.03 MHz (cycle counter against the 16 MHz system timer) |
+| PHY | full calibration with ESP-IDF's PHY library, receive path on, tuning at any MHz plus a kHz offset |
+| Gapless stream | **600 s: 149 999 984 samples, 250.0 ksps, none lost, dropped or bad** (through the S3's host code, `nb.Link.run`) |
+| Ring | 40.0 MB/s (4-bit I and Q at 40 MS/s); one unit of 14 336 ring bytes takes at most 60 000 cycles (250 µs of 358 µs) |
+| Carrier | HackRF at 2320.100 MHz, LO 2320.065 MHz: in `espdr-rx`'s `rtl_tcp` output at **+36.08 kHz, 76.9 dB above the noise**, no blocks dropped |
+| LO accuracy | within 0.2 ppm of the HackRF (itself calibrated against LTE to +0.39 ppm) |
+| Image | about -35 dBc (raw bursts at 4 MS/s) |
+| Spur | 2320.000 MHz (58 x 40 MHz), mostly from the HackRF, as measured before with another firmware |
+| USB | 1.03 MB/s (`NB_BENCH`, the S3's own throughput test) |
+| Chip temperature | `TX_OP_TEMP`, the S3's encoding and conversion: 20.3 C after start |
+
+## Build, load, use
+
+ESP-IDF v5.5 (headers, ROM linker scripts, some clock and PMU sources, the PHY libraries) and its `riscv32-esp-elf` toolchain;
+the S3's [`firmware/`](../firmware/src/main.c) must be next to this folder (its sources are compiled from there).
+
+```sh
+. $IDF_PATH/export.sh
+make -C firmware-c5                 # firmware-c5/build/iq-source.bin, a RAM image
+espdr-rx                            # finds the C5, loads the image into its RAM, serves rtl_tcp on 127.0.0.1:1234
+espdr-rx --listen 0.0.0.0:1234      # as for the S3; the C5 takes --decim 4 only, gain index 0..89 (default 40)
+```
+
+The board needs both USB ports connected: the CH343 port loads the image, the native port streams. Nothing is written to the
+flash. **Nothing may be connected to GPIO 0, 1, 3, 4, 5, 7, 10 and 23**: the receive ring drives them at up to 40 MHz.
+The image needs chip revision v1.2 or later (it is linked against the ECO3 ROM).
+
+[`tools/c5_check.py`](tools/c5_check.py) loads the image and runs every bring-up check: `CTL_INFO`, tuning, temperature, raw
+bursts (`--burst`, saved as `.cs16`), the gapless stream (`--run`), the decimator and USB benchmarks.
+[`tools/c5_burst_analyse.py`](tools/c5_burst_analyse.py) prints a saved burst's spectrum.
+
+## How it is built
+
+| | Source |
+|---|---|
+| Command loop, control protocol | [`firmware/src/main.c`](../firmware/src/main.c), with `ESPDR_C5` switches (no FPGA link: its GPIOs would include the C5's USB pins 13/14; no WS2812 on GPIO48; the C5's firmware id) |
+| Packet stream, USB pump | [`firmware/src/stream.c`](../firmware/src/stream.c), unchanged but for one switch (`NB_SET_DECIM` 2 or 4) |
+| Protocol headers, `libc.c` | `firmware/`, unchanged |
+| Start code, memory map | `src/startup.S`, `memory.ld`: RISC-V, one core, the image below the ROM loader's memory |
+| Platform | `src/platform.c`: watchdogs, analog I2C clock, PMU, access permissions, BBPLL and CPU clock, system timer, USB-Serial-JTAG, bring-up messages, trap report |
+| Radio | `src/radio.c`: modem clocks, PHY calibration, receive path, tuning, gain, temperature, the MAC's receive gate |
+| Capture | `src/capture.c`: raw bursts from the dump engine; the gapless ring over the diagnostic bus, PARLIO and GDMA |
+| Decimator | `src/dsp_c5.c`, with the interface of `firmware/src/dsp.h`: 16-byte boxcar, third-order CIC |
+| Host | `src/espdr/board.py`, `nb.py`, `rtltcp.py`, `cli_rx.py`: chip detection and C5 commands; the S3 paths unchanged |
+
+The ESP32-S3 images do not change: their MD5 sums were checked before and after each switch in `firmware/`.
+
+## ESP32-S3 and ESP32-C5: what had to change
+
+| | ESP32-S3 | ESP32-C5 | What this port does |
+|---|---|---|---|
+| CPU | Xtensa LX7, two cores, SIMD | RISC-V, one core, no SIMD | new start code; core-1 code runs on the one core |
+| Radio samples | dump engine into four SRAM banks, both cores | the dump engine's ring gives only short snapshots on the C5 | bursts from the dump engine; the stream over the diagnostic bus, PARLIO and GDMA |
+| Sample format | 10-bit I/Q at 16 MS/s | stream: 4-bit I/Q at 40 MS/s (window from the level); bursts: 10-bit at 80 to 4 MS/s | own capture and decimator |
+| Decimator | `dsp.c`, CIC and FIR with SIMD | `dsp.c` would need 84 cycles a pair, 5.6 times one core's budget | `dsp_c5.c`: boxcar of 16, CIC by 10, 2 cycles a byte; no droop compensation yet |
+| Spectrum | `I + jQ` is LO minus RF | the C5's radio gives RF minus LO | the decimator negates Q, so the host stays as it is |
+| Tuning | own PLL word, 30 MHz x (32 + W/65536) | the PHY library's channel set-up plus a kHz offset | `ESP_SET_LO` in Hz up to 4294 MHz; new `C5_SET_LO_KHZ` for 5 GHz |
+| Gain | selector 0..127 | index 0..89 | clamped on the host |
+| Crystal | 40 MHz | 48 MHz | |
+| ROM | one | ECO3 ROM on chip v1.2 moved many functions | linked with ESP-IDF's ECO3 script; needs chip v1.2 or later |
+| Clocks after the ROM loader | usable | BBPLL at 576 MHz instead of 480: the CPU ran at 288 MHz | ESP-IDF's CPU clock set-up recalibrates the PLL to 480 MHz |
+| Core voltage | fixed | PVT control needed at 240 MHz | ESP-IDF's `pmu_init()` |
+| Analog blocks | | need the analog I2C master's clock first | switched on first, as ESP-IDF's bootloader does |
+| Access permissions | | on after the ROM loader; the GDMA cannot read SRAM | switched off, as in a running ESP-IDF application |
+| Modem clocks | always on | gated per power state | ungated as ESP-IDF does |
+| Wi-Fi MAC | not involved | a MAC register gates the samples, and opens the MAC's own receive DMA | gate bit set; the MAC's receive pointers parked on an empty descriptor |
+| Protocol | | | `C5_SET_LO_KHZ` (0x60), `C5_BURST` (0x61), firmware id `0x49514305`; `TX_OP_TEMP` also in the receiver build |
+
+## Where the knowledge came from
+
+| Source | What was used |
+|---|---|
+| This repository's S3 firmware and host code | the whole architecture, kept: command loop, protocol, packet stream, host tools, tests |
+| [ESP-IDF v5.5](https://github.com/espressif/esp-idf) (Apache-2.0) | headers, ROM linker scripts, the PHY libraries; the clock, PMU, PVT, eFuse, regi2c, modem-clock and timer sources are compiled from the ESP-IDF installation, not copied here |
+| [esp-sdr-zephyr](https://github.com/cyber-murmel/esp-sdr-zephyr) (GPL-3.0), which ran HAM-Digi's microwave tests on the C5 | the order of the PHY and receive calls, register addresses and values, the diagnostic-bus method (which it credits to ESPsoup); no code taken, everything here written anew |
+| JTAG register dumps, this port's firmware against the running esp-sdr-zephyr firmware | the PMU states, the modem clock gating, the MAC's sample gate (one of 137 differing MAC registers, found by bisection), the access permissions, the MAC's receive pointers |
+| Measurements on the board | the BBPLL at 576 MHz, the kHz offset, the spectrum's sign, every number in this file |
+
+Found and fixed along the way, each by measurement: the ECO3 ROM addresses; the core voltage at 240 MHz; the analog I2C
+clock; the PMU; the PHY's calibration waiting for gated modem clocks; the MAC's sample gate; the BBPLL left at 576 MHz;
+the DMA descriptors' reserved bits; the access permissions; the MAC writing received frames through unset pointers; the
+spectrum's sign.
+
+## Honest limits
+
+* One board, one macOS host, cable measurements only. Linux is not tested with the C5.
+* No transmitter on the C5 yet (`espdr-tx`); the thermal correction is not tried on the C5 yet.
+* The CIC's droop is not compensated (the S3's FIR does this); the 333 ksps rate (`--decim 3`) does not exist on the C5.
+* The 4-bit ring limits the dynamic range; its window follows the level measured when a run starts.
+* 6 cm is tuned but not yet measured with a carrier through the stream.
+
+## Licence
+
+As the rest of this repository, Zero-Clause BSD. ESP-IDF's sources and vendor libraries are used from the ESP-IDF
+installation at build time and are not part of this repository.

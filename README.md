@@ -94,7 +94,17 @@ To get a model for your board, run `scripts/drift/ab_series.py`, `ab_analyse.py`
 | [How it works](docs/internals.md) | the time budget, the decimator, the USB stream, the transmit protocol and polar modulation |
 | [Research notes](docs/research/TX-RESEARCH.md) | how the transmitter was found out, with every measurement |
 | [Research branch `research/iq-tx`](https://github.com/jochenhammes/esp32-sdr-trx/tree/research/iq-tx) | the raw I/Q transmit experiments (SRAM playback engine), with all test results and the research firmware; not part of the releases |
+| [ESP32-C5 port](firmware-c5/README.md) | experimental: the receiver on an ESP32-C5 (13 cm and 6 cm), what had to change against the S3, where the knowledge came from, the measurements |
 | [Releasing](docs/releasing.md) | for maintainers |
+
+## ESP32-C5: 13 cm and 6 cm (experimental port)
+
+[`firmware-c5/`](firmware-c5/README.md) runs this firmware's command loop, packet stream and protocol on an ESP32-C5, a
+single-core RISC-V chip with a dual-band (2.4 and 5 GHz) radio, with a C5 platform layer, radio bring-up, capture and
+decimator underneath. `espdr-rx` recognises the C5, loads its image and serves it over `rtl_tcp` as it does the S3, at
+250 ksps on 2.2 to 2.6 and 4.9 to 5.95 GHz. Measured on one board (Waveshare ESP32-C5-WIFI6-KIT, chip v1.2): 10 minutes
+gapless, and a HackRF carrier at 2320.1 MHz 77 dB above the noise in `espdr-rx`'s `rtl_tcp` output. No transmitter yet. The port's
+[README](firmware-c5/README.md) lists what differs from the S3 and what had to be found out for it.
 
 ## Research branch: raw I/Q transmit
 
