@@ -3,6 +3,10 @@
  *
  * Runs from RAM (loaded by the ROM bootloader), with no RTOS, heap or
  * interrupts. Both cores are polling loops.
+ *
+ * ESPDR_C5 (firmware-c5/): the same command loop on the single-core ESP32-C5,
+ * with its own board.h, platform and radio. It has no FPGA link and no
+ * WS2812 on GPIO48; its link GPIOs would include the USB pins 13 and 14.
  */
 #include <stdbool.h>
 #include <stdint.h>
@@ -10,9 +14,11 @@
 #include "board.h"
 #include "capture.h"
 #include "control.h"
+#ifndef ESPDR_C5
 #include "hal/dedic_gpio_cpu_ll.h"
 #include "hal/clk_gate_ll.h"
 #include "hal/i2s_ll.h"
+#endif
 #include "platform.h"
 #include "radio.h"
 #ifdef ESPDR_NARROWBAND
@@ -22,15 +28,18 @@
 #include "transmit.h"
 #endif
 #endif
+#ifndef ESPDR_C5
 #include "soc/gpio_reg.h"
 #include "soc/gpio_sig_map.h"
 #include "soc/io_mux_reg.h"
 #include "soc/system_reg.h"
+#endif
 
 #define CPU_HZ 240000000u
 #define IDLE_RELEASE_CYCLES CPU_HZ /* release the link after 1 s without commands */
 #define PARTIAL_REQUEST_CYCLES (CPU_HZ / 10)
 
+#ifndef ESPDR_C5
 static const unsigned link_gpio[LINK_LINES] = {LINK_GPIOS};
 
 /* Dedicated-GPIO output signals: bits 0..7 of each core's port. */
@@ -40,10 +49,14 @@ static const unsigned link_signal[LINK_LINES] = {
     CORE1_GPIO_OUT0_IDX,    CORE1_GPIO_OUT1_IDX,    CORE1_GPIO_OUT2_IDX,    CORE1_GPIO_OUT3_IDX,
     CORE1_GPIO_OUT4_IDX,    CORE1_GPIO_OUT5_IDX,    CORE1_GPIO_OUT6_IDX,    CORE1_GPIO_OUT7_IDX,
 };
+#endif
 
 static uint8_t mac[6];
 static bool outputs_enabled;
 
+#ifdef ESPDR_C5
+static void rgb_led_off(void) {} /* the C5 board's WS2812 (GPIO27) is left alone for now */
+#else
 /* The on-board WS2812 retains its last colour through a CPU/RAM reload.
  * Send 24 zero bits on GPIO48; a static low alone does not clear it. */
 static void rgb_led_off(void)
@@ -62,6 +75,7 @@ static void rgb_led_off(void)
     }
     delay_us(300);
 }
+#endif
 
 /* Continuous hardware MCLK, independent of both CPU-driven data lanes.
  * The restored crystal feeds the ESP BBPLL; PLL240 / 12 gives 20 MHz on
@@ -88,6 +102,11 @@ static void init_forwarded_clock(void)
 
 /* ---- link pins ------------------------------------------------------------------ */
 
+#ifdef ESPDR_C5
+/* No FPGA link: ESP_OUTPUTS only records the state, no pad is touched. */
+static void set_outputs(bool enable) { outputs_enabled = enable; }
+static void init_link(void) { set_outputs(false); }
+#else
 static void configure_pads(void)
 {
     for (unsigned i = 0; i < LINK_LINES; i++) {
@@ -130,6 +149,7 @@ static void init_link(void)
         REG(GPIO_FUNC0_OUT_SEL_CFG_REG + 4 * link_gpio[i]) = link_signal[i] | GPIO_FUNC0_OEN_SEL;
     dedic_gpio_cpu_ll_write_all(0);
 }
+#endif
 
 /* ---- control protocol ---------------------------------------------------------------- */
 
@@ -170,7 +190,11 @@ static void reply(uint8_t op, uint8_t status, uint16_t sequence, uint32_t value)
 static uint32_t info(unsigned what)
 {
     switch (what) {
+#ifdef ESPDR_C5
+    case 0: return CTL_ESP32C5_FIRMWARE_ID; /* firmware-c5/src/board.h */
+#else
     case 0: return CTL_ESP_FIRMWARE_ID;
+#endif
     case 1: return load_le(mac, 4);
     case 2: return load_le(mac + 4, 2);
     case 3:
