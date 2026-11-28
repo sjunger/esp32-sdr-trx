@@ -125,14 +125,48 @@ static void enable_modem_clocks(void)
 }
 
 /*
- * A Wi-Fi MAC register that gates the receive samples. The Wi-Fi driver sets
- * bits 4 and 5 (0x41 -> 0x71 on this chip); without them the dump engine
- * records one constant word. Found by comparing the registers with a running
- * Wi-Fi-driver firmware over JTAG and narrowing 137 differing MAC registers
- * down to this one (milestone 3, measured on the Waveshare board).
+ * A Wi-Fi MAC register that gates the receive samples: bit 4 (0x41 -> 0x51;
+ * the Wi-Fi driver sets bits 4 and 5, bit 5 is not needed). Without it the
+ * dump engine records one constant word, and it must stay set while the ring
+ * runs. Found by comparing the registers with a running Wi-Fi-driver
+ * firmware over JTAG and narrowing 137 differing MAC registers down to this
+ * one, then testing the bits singly (milestones 3 and 4).
  */
 #define MAC_RX_GATE_REG 0x600A4DD8u
-#define MAC_RX_GATE_BITS 0x30u
+#ifndef MAC_RX_GATE_BITS
+#define MAC_RX_GATE_BITS 0x10u
+#endif
+
+/*
+ * With that bit the MAC receives too: a strong signal makes it take a "frame"
+ * and write it through its own DMA, following its receive descriptor
+ * pointers, which nothing has set up here (0x600A4084 pointed at 0x40800000,
+ * this image's code). With a HackRF carrier the stream then stopped within
+ * milliseconds (its GDMA ran into a damaged chain). The Wi-Fi driver points
+ * them at its own buffers; here they point at one empty descriptor that the
+ * CPU owns, so the MAC finds nowhere to write. Measured: with this, 10 s at
+ * 250 kS/s with the carrier 69 dB above the noise, nothing lost. The
+ * registers take the address's low 24 bits.
+ */
+#define MAC_RX_DSCR_REG0 0x600A4084u
+#define MAC_RX_DSCR_REG1 0x600A408Cu
+#define MAC_RX_DSCR_REG2 0x600A4090u
+#define MAC_RX_DSCR_REG3 0x600A4094u
+static volatile uint32_t mac_rx_dummy[16] __attribute__((aligned(16))); /* descriptor (3 words) and a scrap of buffer */
+
+static void park_mac_receive(void)
+{
+    uint32_t d = (uint32_t)&mac_rx_dummy[0];
+    mac_rx_dummy[0] = 0;                        /* size 0, length 0, owner CPU */
+    mac_rx_dummy[1] = (uint32_t)&mac_rx_dummy[4];
+    mac_rx_dummy[2] = d;                        /* next: itself */
+    memory_barrier();
+    REG(MAC_RX_DSCR_REG0) = d & 0x00FFFFFFu;
+    REG(MAC_RX_DSCR_REG1) = d & 0x00FFFFFFu;
+    REG(MAC_RX_DSCR_REG2) = d & 0x00FFFFFFu;
+    REG(MAC_RX_DSCR_REG3) = d & 0x00FFFFFFu;
+    memory_barrier();
+}
 
 /* Receive path of the PHY, in the order the vendor's own RX setup uses:
  * no test tone, PBUS work mode, transmitter off, receiver and its clock on,
@@ -146,6 +180,7 @@ static void receive_path(void)
     phy_pbus_xpd_rx_on(1);
     phy_set_rxclk_en(1);
     apply_gain();
+    park_mac_receive();
     REG(MAC_RX_GATE_REG) |= MAC_RX_GATE_BITS;
 }
 
@@ -155,24 +190,18 @@ static void receive_path(void)
  * order, and lets the front end settle. */
 #define RX_SETTLE_US 3000u /* as the Zephyr firmware after a retune */
 /*
- * Measured with a HackRF carrier at 2320.100 MHz (milestone 3): the offset
- * call moves the LO by only 40/48 of the kHz it is given, as for a 40 MHz
- * crystal (this board has 48 MHz; the selector phy_param[49] is reported at
- * boot). The request is scaled up by 48/40 to match. The remaining fixed
- * error, +16.9 kHz at 2320 MHz (+7.3 ppm), is this board's crystal, corrected
- * on the host like the S3's (--ppm).
+ * The kHz offset goes to the PLL as it is. (In milestone 3 it moved the LO by
+ * only 5/6 of the request and the LO sat 16.9 kHz high at 2320 MHz: both came
+ * from the BBPLL, which the ROM loader leaves at 576 instead of 480 MHz; with
+ * 480 MHz, measured with a HackRF carrier in milestone 4, both are gone.)
  */
-#define OFFSET_SCALE_NUM 48
-#define OFFSET_SCALE_DEN 40
 static void tune(uint32_t khz)
 {
     unsigned mhz = khz / 1000u;
     int rest = (int)(khz - mhz * 1000u);
     phy_set_chanfreq(mhz, 0);
-    if (rest) {
-        int scaled = (rest * OFFSET_SCALE_NUM + OFFSET_SCALE_DEN / 2) / OFFSET_SCALE_DEN;
-        phy_set_rf_freq_offset(phy_param[PHY_PARAM_XTAL], mhz, scaled);
-    }
+    if (rest)
+        phy_set_rf_freq_offset(phy_param[PHY_PARAM_XTAL], mhz, rest);
     receive_path();
     delay_us(RX_SETTLE_US);
 }
