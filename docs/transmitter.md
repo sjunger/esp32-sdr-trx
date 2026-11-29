@@ -21,7 +21,7 @@ is [espdr-tx.md](espdr-tx.md) (and `espdr-tx -h`), how it works is in [internals
 
 * An ESP32-S3 board with two USB ports and a cable for each ([hardware notes](receiver.md#requirements)). Both tools use the second port (the
   USB-UART bridge) to load the firmware; the board's own USB port carries the audio data.
-* `esp32-sdr-trx` installed ([README](../README.md#install)). For a sound card as a source also `sounddevice` and, on Linux, PortAudio
+* `esp32-sdr-trx` installed ([README](../README-S3.md#install)). For a sound card as a source also `sounddevice` and, on Linux, PortAudio
   (`sudo apt install libportaudio2`).
 * A receiver to listen with (SDR++ with an SDR, or any 13 cm receiver), and for your first tests a dummy load or a distance of some metres.
 
