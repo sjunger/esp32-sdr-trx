@@ -10,7 +10,7 @@
 
     python firmware-c5/tools/c5_check.py                    # find both ports, load, query
     python firmware-c5/tools/c5_check.py --no-load          # only query an image that already runs
-    python firmware-c5/tools/c5_check.py --bridge-port /dev/cu.usbmodem5C932071271 --port /dev/cu.usbmodem1101
+    python firmware-c5/tools/c5_check.py --bridge-port /dev/cu.usbmodemBRIDGE --port /dev/cu.usbmodemNATIVE
 
 Needs pyserial and esptool (both in ESP-IDF's Python environment).
 """

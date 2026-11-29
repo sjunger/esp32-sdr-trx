@@ -142,7 +142,7 @@ automatically, as on the S3 ([transmitter](../docs/transmitter.md)); this is not
 |---|---|
 | This repository's S3 firmware and host code | the whole architecture, kept: command loop, protocol, packet stream, host tools, tests |
 | [ESP-IDF v5.5](https://github.com/espressif/esp-idf) (Apache-2.0) | headers, ROM linker scripts, the PHY libraries; the clock, PMU, PVT, eFuse, regi2c, modem-clock and timer sources are compiled from the ESP-IDF installation, not copied here |
-| [esp-sdr-zephyr](https://github.com/cyber-murmel/esp-sdr-zephyr) (GPL-3.0), which ran HAM-Digi's microwave tests on the C5 | the order of the PHY and receive calls, register addresses and values, the diagnostic-bus method (which it credits to ESPsoup), the transmit method (tone path on and stopped, then CPU-paced writes of the TX DC register); no code taken, everything here written anew |
+| [esp-sdr-zephyr](https://github.com/cyber-murmel/esp-sdr-zephyr) (GPL-3.0), which ran earlier microwave tests on the C5 | the order of the PHY and receive calls, register addresses and values, the diagnostic-bus method (which it credits to ESPsoup), the transmit method (tone path on and stopped, then CPU-paced writes of the TX DC register); no code taken, everything here written anew |
 | JTAG register dumps, this port's firmware against the running esp-sdr-zephyr firmware | while transmitting: 99 of 1280 baseband registers differ, none needed (the three likeliest, set by hand, changed nothing); earlier: the PMU states, the modem clock gating, the MAC's sample gate (one of 137 differing MAC registers, found by bisection), the access permissions, the MAC's receive pointers |
 | Measurements on the board | the BBPLL at 576 MHz, the kHz offset, the spectrum's sign, every number in this file |
 
@@ -178,7 +178,7 @@ spectrum's sign.
   2320.0665 MHz stood 82 dB above the floor, but the floor itself rose by about 16 dB with it (the wider window), so weak
   signals next to a very strong one are lost. The window is set from the level when a run starts (16 bursts over 50 ms
   plus 12 dB); a much stronger signal that comes later wraps the samples and lifts the floor across the band until the
-  next run. `espdr-rx` starts a run at every retune; HAM-Digi's driver watches the floor and starts a new run (measured:
+  next run. `espdr-rx` starts a run at every retune; a client can watch the floor and start a new run (measured:
   one restart, then the same 82 dB as with the carrier there from the start). Following the level inside the firmware
   would be better and is not done.
 * 6 cm is measured through the stream, not yet through `espdr-rx`: `rtl_tcp`'s frequency command has 32 bits and ends at
