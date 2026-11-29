@@ -30,8 +30,8 @@ def build_parser():
     srv.add_argument("--ppm", type=float, default=0.0, metavar="PPM",
                      help="this board's crystal error, positive if it runs fast (a client's ppm setting adds to it)")
     srv.add_argument("--gain", type=int, metavar="N",
-                     help="gain selector 0..127 until the client sets one (default 60; ESP32-C5: index 0..89, default 40)")
-    srv.add_argument("--gain-min", type=int, metavar="N", help="selector for a client gain of 0 dB (default 30; C5: 20)")
+                     help="gain selector 0..127 until the client sets one (default 60; ESP32-C5: index 0..89, default 60)")
+    srv.add_argument("--gain-min", type=int, metavar="N", help="selector for a client gain of 0 dB (default 30; C5: 60, below it SSB speech breaks up)")
     srv.add_argument("--gain-max", type=int, metavar="N", help="selector for a client gain of 49.6 dB (default 80; C5: 80)")
     srv.add_argument("--no-dc-block", action="store_true", help="keep the radio's DC offset")
     brd = p.add_argument_group("board")
@@ -70,8 +70,8 @@ def run(args):
     c5 = chip == board.C5
     if c5 and args.decim != 4:
         raise SystemExit("espdr-rx: the ESP32-C5 delivers 250 ksps only (--decim 4)")
-    gain = args.gain if args.gain is not None else (40 if c5 else 60)
-    gain_range = (args.gain_min if args.gain_min is not None else (20 if c5 else 30),
+    gain = args.gain if args.gain is not None else 60
+    gain_range = (args.gain_min if args.gain_min is not None else (60 if c5 else 30),
                   args.gain_max if args.gain_max is not None else 80)
     bridge = rtltcp.Bridge(open_link, (host, port), ppm=args.ppm, gain=gain, gain_range=gain_range,
                            dc_block=not args.no_dc_block, decim=args.decim, chip=chip)

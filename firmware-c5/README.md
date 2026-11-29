@@ -49,7 +49,7 @@ the S3's [`firmware/`](../firmware/src/main.c) must be next to this folder (its 
 . $IDF_PATH/export.sh
 make -C firmware-c5                 # firmware-c5/build/iq-source.bin, a RAM image
 espdr-rx                            # finds the C5, loads the image into its RAM, serves rtl_tcp on 127.0.0.1:1234
-espdr-rx --listen 0.0.0.0:1234      # as for the S3; the C5 takes --decim 4 only, gain index 0..89 (default 40)
+espdr-rx --listen 0.0.0.0:1234      # as for the S3; the C5 takes --decim 4 only, gain index 0..89 (default 60)
 make -C firmware-c5 TX=1            # firmware-c5/build-tx/, the image with the transmitter (make images: both)
 espdr-tx -f 2320.1 -m usb -i speech.wav   # as for the S3: finds the C5, loads build-tx, sends
 espdr-tx -f 5760 -m fm -i speech.wav      # 6 cm: the C5 only (espdr-tx asks the chip; a S3 refuses)
@@ -162,9 +162,13 @@ spectrum's sign.
   still about 0.5 kHz/s, with the FM/RTTY model about 0.6 kHz/s for FM. The models are fitted at 2350 MHz; the correction is in
   the records, whose offsets reach about ±19 kHz, which a cold start at 6 cm nearly uses up. An SSB receiver has to follow.
 * Between sessions the carrier lay up to ±1.8 ppm apart against the HackRF (which has no TCXO); at 5.76 GHz that is ±10 kHz.
-* SSB reception is not yet intelligible: the HackRF's USB speech (5 % pilot, 13 to 16 dB above the noise after 40 dB) through the
-  stream on 13 and 6 cm, demodulated offline, matched the original's envelope only 0.64 and 0.49 (the HackRF's file itself: 1.0).
-  Open whether the 4-bit ring, the low level or the offline demodulation is the cause; next: listening in SDR++ through `espdr-rx`.
+* SSB reception is only partly intelligible. Two causes were found and fixed: too little gain (`espdr-rx` gave the C5 index 20
+  for SDRangel's 0 dB; two tones at 2320.1 MHz: IM3 -14 dBc at index 20, -28 at 40, -44 at 60, so the C5 default is now 60, also
+  for a client's 0 dB), and the 4-bit ring wrapping on louder syllables (its window came from one 51 us burst; now the highest of
+  16 bursts over 50 ms plus 12 dB: the noise far from the signal no longer jumps with the speech, 20 dB and 184 jumps in 14 s
+  before, 3 dB and none after). Index 60 with the fix sounded best, but the demodulated speech still matches the original's
+  envelope only about 0.55 (an ideal receiver at this noise: 0.96 to 1.0); the rest is not found yet. The 12 dB cost resolution at
+  low gain (two tones at index 40: IM3 -16 dBc with the fix against -28 before).
 * `espdr-tx --no-load` right after a load fails ("does not answer") while the firmware still starts; wait a few seconds.
 * The CIC's droop is not compensated (the S3's FIR does this); the 333 ksps rate (`--decim 3`) does not exist on the C5.
 * The 4-bit ring limits the dynamic range; its window follows the level measured when a run starts.

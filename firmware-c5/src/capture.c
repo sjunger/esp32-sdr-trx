@@ -174,8 +174,18 @@ static void pads_release(void)
     }
 }
 
-/* Nibble window from the level: the 99.9 % point of |I| and |Q| in an 80 MS/s burst must stay below 8 << lsb. */
-static unsigned level_window(void)
+/*
+ * Nibble window from the level. The ring takes bits lsb..lsb+3 of each 10-bit sample, so a sample beyond 8 << lsb does
+ * not clip but wraps to the other side: a click. One burst (51 us) caught a pause of speech as often as a syllable, and
+ * SSB speech then wrapped at every louder sound (measured: the envelope matched the original only 0.5 to 0.6). So the
+ * level is the highest 99.9 % point of |I| and |Q| over LEVEL_BURSTS bursts across about 50 ms, and the window sits
+ * LEVEL_HEADROOM steps (6 dB each) above what that level needs.
+ */
+#define LEVEL_BURSTS 16u
+#define LEVEL_GAP_US 3000u
+#define LEVEL_HEADROOM 2u
+
+static uint32_t burst_level(void)
 {
     static uint16_t hist[513];
     if (capture_burst(0, 4096) != CTL_OK)
@@ -195,10 +205,23 @@ static unsigned level_window(void)
         if (acc * 1000u >= 2u * 4096u * 999u)
             break;
     }
+    return p;
+}
+
+static unsigned level_window(void)
+{
+    uint32_t p = 0;
+    for (unsigned b = 0; b < LEVEL_BURSTS; b++) {
+        uint32_t level = burst_level();
+        if (level > p)
+            p = level;
+        delay_us(LEVEL_GAP_US);
+    }
     unsigned window = 0;
     while (window < DIAG_LSB_MAX && p >= (8u << window))
         window++;
-    return window;
+    window += LEVEL_HEADROOM;
+    return window > DIAG_LSB_MAX ? DIAG_LSB_MAX : window;
 }
 
 /*
