@@ -8,6 +8,8 @@ from . import nb
 
 TX_OP_LO, TX_OP_RATE, TX_OP_DRIFT, TX_OP_LIMIT, TX_OP_BEGIN, TX_OP_END, TX_OP_TEMP = 40, 41, 42, 43, 44, 45, 46
 TX_MIN_HZ, TX_MAX_HZ = 2_320_000_000, 2_450_000_000
+TX_6CM_MIN_HZ, TX_6CM_MAX_HZ = 5_650_000_000, 5_850_000_000           # the ESP32-C5 port also sends on 6 cm (firmware-c5/src/radio.c)
+TX_BANDS = {"esp32s3": ((TX_MIN_HZ, TX_MAX_HZ),), "esp32c5": ((TX_MIN_HZ, TX_MAX_HZ), (TX_6CM_MIN_HZ, TX_6CM_MAX_HZ))}
 TX_LOW_MARGIN = 48
 TX_STATUS_MAGIC, TX_STATUS_BYTES = 0xB6, 8
 TX_RING_RECORDS = 3 * 65536 // 4
@@ -19,6 +21,19 @@ PLL_STEP_HZ = 30e6 / 65536
 
 class TxError(Exception):
     pass
+
+
+def in_band(hz, chip=None):
+    """Whether `hz` is inside a transmit band of the chip; without a chip, of any chip this tool knows."""
+    bands = TX_BANDS[chip] if chip in TX_BANDS else tuple(b for v in TX_BANDS.values() for b in v)
+    return any(lo <= hz <= hi for lo, hi in bands)
+
+
+def bands_text(chip=None):
+    """The transmit bands in words, for messages."""
+    if chip == "esp32s3":
+        return "2320 .. 2450 MHz"
+    return "2320 .. 2450 MHz (the ESP32-C5 also 5650 .. 5850 MHz)" if chip is None else "2320 .. 2450 or 5650 .. 5850 MHz"
 
 
 def lo_word(hz):

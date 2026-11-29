@@ -379,8 +379,18 @@ void esp_phy_wifi_tx_tone(uint32_t start, uint32_t chan, uint32_t backoff); /* l
 #define TX_STATUS_PERIOD_US 5000u
 #define TX_SINE_BITS 10u
 
+/* The C5's transmit bands: 13 cm as on the S3 (transmit.h), and 6 cm, which the tone path tunes as well. */
+#define C5_TX_6CM_MIN_HZ 5650000000ull
+#define C5_TX_6CM_MAX_HZ 5850000000ull
+
+static bool tx_band(uint64_t hz)
+{
+    return (hz >= TX_MIN_HZ && hz <= TX_MAX_HZ) || (hz >= C5_TX_6CM_MIN_HZ && hz <= C5_TX_6CM_MAX_HZ);
+}
+
 static struct {
-    uint32_t lo_hz, rate_hz, limit_s;
+    uint64_t lo_hz; /* 6 cm does not fit 32 bits */
+    uint32_t rate_hz, limit_s;
     int32_t drift_hz;
     uint32_t word;
     int32_t residual_hz; /* LO the host assumes (the S3's PLL word) minus the LO tuned here */
@@ -423,9 +433,9 @@ unsigned radio_tx_set(unsigned op, uint32_t arg)
 {
     switch (op) {
     case TX_OP_LO:
-        if (arg < TX_MIN_HZ / 100u || arg > TX_MAX_HZ / 100u)
+        if (!tx_band((uint64_t)arg * 100u))
             return CTL_BAD_ARGUMENT;
-        tx.lo_hz = arg * 100u;
+        tx.lo_hz = (uint64_t)arg * 100u;
         return CTL_OK;
     case TX_OP_RATE:
         if (arg < 8000 || arg > 40000)
@@ -456,12 +466,12 @@ uint32_t radio_tx_temp(unsigned range) { return chip_temperature(range); }
 unsigned radio_tx_begin(uint32_t *word)
 {
     tx.prepared = false;
-    if (tx.lo_hz < TX_MIN_HZ || tx.lo_hz > TX_MAX_HZ)
+    if (!tx_band(tx.lo_hz))
         return CTL_BAD_ARGUMENT;
     if (radio_status != ESP_RADIO_OK)
         return CTL_NOT_READY;
     tx_tables();
-    uint32_t w = (uint32_t)(((uint64_t)tx.lo_hz * 65536u + 15000000u) / 30000000u) - 32u * 65536u;
+    uint32_t w = (uint32_t)((tx.lo_hz * 65536u + 15000000u) / 30000000u) - 32u * 65536u;
     uint64_t word_hz = ((uint64_t)(w + 32u * 65536u) * 30000000u + 32768u) / 65536u;
     uint32_t khz = (uint32_t)((word_hz + 500u) / 1000u);
     unsigned mhz = khz / 1000u;
@@ -601,7 +611,7 @@ uint32_t radio_tx_run(void)
     }
 
     REG(TXDC_REG) = orig;
-    esp_phy_wifi_tx_tone(0, tx.lo_hz / 1000000u, TX_TONE_BACKOFF);
+    esp_phy_wifi_tx_tone(0, (uint32_t)(tx.lo_hz / 1000000u), TX_TONE_BACKOFF);
     if (radio_status == ESP_RADIO_OK)
         tune(lo_khz); /* back to receive at the frequency in use */
     tx.prepared = false;

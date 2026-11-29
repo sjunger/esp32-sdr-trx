@@ -90,3 +90,13 @@ def test_load_asks_the_rom_loader_for_the_chip(monkeypatch):
     monkeypatch.setattr(board, "_wait_native", lambda timeout=10.0: "/dev/ttyACM0")
     assert board.load_ram(board.RX, log=lambda m: None) == "/dev/ttyACM0"
     assert seen == {"chip": board.C5, "esptool_chip": board.C5}
+
+
+def test_transmit_bands_per_chip():
+    from espdr import txlink
+    assert txlink.in_band(5_760_000_000, "esp32c5") and txlink.in_band(2_350_000_000, "esp32c5")
+    assert not txlink.in_band(5_760_000_000, "esp32s3") and txlink.in_band(2_350_000_000, "esp32s3")
+    assert txlink.in_band(5_760_000_000)                         # before the chip is known: any chip's band
+    for hz in (2_319_900_000, 2_500_000_000, 5_649_900_000, 5_850_100_000):
+        assert not txlink.in_band(hz)
+    assert txlink.lo_word(5_760_000_000) == 0xA00000             # the word fits the protocol's 24 bits at 6 cm

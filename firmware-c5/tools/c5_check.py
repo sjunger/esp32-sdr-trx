@@ -154,17 +154,17 @@ def burst(link, rate_index, count, path):
         print(f"  saved to {path}")
 
 
-def stream_test(link, seconds, save):
+def stream_test(link, seconds, save, save_samples=65536):
     """ESP_RUN with Jochen's stream (nb.Link.run): cs8, R2 = 4 (250 kS/s). Counts packets and samples, checks the
-    sample index for gaps, and saves the first 64 k samples as int16 I/Q (.cs16) when asked."""
+    sample index for gaps, and saves the first `save_samples` samples as int16 I/Q (.cs16) when asked."""
     import struct
     link.command(nb.NB_SET_FORMAT, 1)
     link.command(nb.NB_SET_DECIM, 4)
     kept = bytearray()
 
     def sink(h, payload):
-        if save and len(kept) < 4 * 65536 and h["format"] == 1:
-            kept.extend(struct.pack(f"<{len(payload)}h", *struct.unpack(f"<{len(payload)}b", payload)))
+        if save and len(kept) < 2 * save_samples and h["format"] == 1:
+            kept.extend(payload)                     # cs8 as it comes; widened to cs16 after the run
     t0 = time.monotonic()
     status, value, st = link.run(seconds, sink)
     dt = time.monotonic() - t0
@@ -181,8 +181,8 @@ def stream_test(link, seconds, save):
         print(f"  ring: {stats['bytes'] / (stats['ticks'] / 16e6) / 1e6:.3f} MB/s against the system timer")
     if save and kept:
         with open(save, "wb") as f:
-            f.write(kept)
-        print(f"  first {len(kept) // 4} samples saved to {save}")
+            f.write(struct.pack(f"<{len(kept)}h", *struct.unpack(f"<{len(kept)}b", bytes(kept))))
+        print(f"  first {len(kept) // 2} samples saved to {save}")
 
 
 def usbbench(link, seconds):
@@ -206,7 +206,8 @@ def open_native(port, timeout=8.0):
             time.sleep(0.2)
 
 
-def query(port, boot_seconds, dsp=False, usb_seconds=0, tune=None, gain=40, temps=0, bursts=None, run=0, run_save=None):
+def query(port, boot_seconds, dsp=False, usb_seconds=0, tune=None, gain=40, temps=0, bursts=None, run=0, run_save=None,
+          run_save_samples=65536):
     link = open_native(port)
     values = {}
     try:
@@ -224,7 +225,7 @@ def query(port, boot_seconds, dsp=False, usb_seconds=0, tune=None, gain=40, temp
         for rate_index, count, path in bursts or ():
             burst(link, rate_index, count, path)
         if run:
-            stream_test(link, run, run_save)
+            stream_test(link, run, run_save, run_save_samples)
         if dsp:
             dspbench(link)
         if usb_seconds:
@@ -246,7 +247,8 @@ def main():
                     help="raw burst from the dump engine at 80/40/20/10/8/4 MS/s (repeatable); after --tune")
     ap.add_argument("--save", help="save the bursts as interleaved int16 I/Q, PATH-<n>.cs16")
     ap.add_argument("--run", type=int, default=0, metavar="SECONDS", help="stream for so long (ESP_RUN, 250 kS/s cs8)")
-    ap.add_argument("--run-save", help="save the stream's first 64 k samples as .cs16")
+    ap.add_argument("--run-save", help="save the stream's first samples as .cs16 (--run-save-samples, default 64 k)")
+    ap.add_argument("--run-save-samples", type=int, default=65536, metavar="N", help="how many samples --run-save keeps (default 65536)")
     ap.add_argument("--temp", type=int, default=0, metavar="N", help="read the chip temperature N times, 1 s apart")
     ap.add_argument("--dspbench", action="store_true", help="time the decimator (NB_DSPBENCH)")
     ap.add_argument("--usbbench", type=int, default=0, metavar="SECONDS", help="USB throughput test (NB_BENCH)")
@@ -269,7 +271,7 @@ def main():
               for n, (r, c) in enumerate(args.burst or [])]
     try:
         values = query(port, args.boot_seconds, args.dspbench, args.usbbench, args.tune, args.gain, args.temp, bursts,
-                       args.run, args.run_save)
+                       args.run, args.run_save, args.run_save_samples)
     except Exception as e:  # noqa: BLE001 - report it
         values = None
         print(f"no answer: {e}")

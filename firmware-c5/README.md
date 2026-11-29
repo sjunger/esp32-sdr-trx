@@ -1,16 +1,16 @@
-# ESP32-C5 port: the receiver on 13 cm and 6 cm, the transmitter on 13 cm (experimental)
+# ESP32-C5 port: receiver and transmitter on 13 cm and 6 cm (experimental)
 
 The ESP32-C5 has a dual-band Wi-Fi 6 radio (2.4 and 5 GHz). This folder runs **this repository's own firmware** on it: the
 command loop, the packet stream and the control protocol of the ESP32-S3 firmware in [`firmware/`](../firmware/src/main.c), with
 a C5 platform layer, radio bring-up, capture and decimator underneath. `espdr-rx` recognises the C5, loads its image and serves
 it over `rtl_tcp` like the S3, so SDR++ and other `rtl_tcp` clients work unchanged. `espdr-tx` drives its transmitter
-with the S3's host code and records (measured with an SSB test tone).
+with the S3's host code and records: FM and SSB measured on 13 and 6 cm, RTTY not yet decoded.
 
 | | ESP32-S3 (`firmware/`) | ESP32-C5 (`firmware-c5/`) |
 |---|---|---|
 | Receive | 1.84 to 2.79 GHz | 2.2 to 2.6 GHz and 4.9 to 5.95 GHz (measured with a carrier: 2320 and 5760 MHz; above 4294 MHz not through `rtl_tcp`) |
 | Stream | 250 or 333 ksps | 250 ksps (500 ksps possible, `R2 = 2`) |
-| Transmit | 2320 to 2450 MHz, `espdr-tx` | 2320 to 2450 MHz, `espdr-tx` (measured: 2320.1 MHz, SSB test tone) |
+| Transmit | 2320 to 2450 MHz, `espdr-tx` | 2320 to 2450 and 5650 to 5850 MHz, `espdr-tx` (measured at 2320.1, 2350 and 5760 MHz) |
 | Status | stable (RX), experimental (TX) | experimental receiver and transmitter, one board tested, macOS host |
 
 ## What is measured
@@ -33,6 +33,8 @@ signal source over cable and 40 dB. All numbers below were measured on this setu
 | Chip temperature | `TX_OP_TEMP`, the S3's encoding and conversion: 20.3 C after start |
 | Transmit session | `espdr-tx -m usb --test-tone 1000` at 2320.1 MHz, 7 to 28 s: **0 underruns**, the end of each session reported by the firmware |
 | Modes, 2350 MHz | FM test tone: 1000.0 Hz, SINAD 20.8 to 22.2 dB in 300 to 3000 Hz (the S3: 19 to 31 dB); FM and USB speech sent and demodulated from the HackRF's recording (USB: the lower sideband 15 dB down), judged fine by ear; RTTY sent, but **not yet decoded**: the tones drift by about 100 Hz/s (see below), which the decoder does not follow (`RYRY TEST 0123456789 ...` came out as ` 01234V,QVFG`). All sessions 0 underruns |
+| Modes, 5760 MHz | FM test tone: 1000.0 Hz, SINAD 22.8 dB; FM speech judged usable by ear; USB test tone with the pilot 1 kHz below the tone at -17 dBc, as on 13 cm (the spectrum is not mirrored on 5 GHz); USB speech intelligible by ear, sent with `--carrier 0.3` and demodulated along the pilot, because the carrier drifts by about 0.5 kHz/s here even with the correction (below). All sessions 0 underruns |
+| Speech received, 5760 MHz | the HackRF's FM speech (2.5 kHz deviation) through the stream: 12 s gapless, 49 to 52 dB above the noise, demodulated from `tools/c5_check.py --run-save` |
 | Back to receive | the transmitter image, after FM, SSB and RTTY sessions and without a new load: a HackRF carrier at 2320.1 MHz in the stream, 67 dB above the noise, gapless |
 | Transmit level | `--power 0 / -6 / -12`: **0 / -7.0 / -13.7 dB** (power within 400 Hz of the tone); the DAC does not compress at the port's peak of 240 counts |
 | Transmit spectrum | the tone holds 98 % of the power in the HackRF's 2 MHz; opposite sideband -35 dBc; carrier -17 to -19 dBc and a line 2 kHz above the carrier (-40 dBc at `--power 0`, -25 at `-12`): both come from the host's SSB modulator, as on the S3 (a simulation of its records through this NCO gives the same figures) |
@@ -50,6 +52,7 @@ espdr-rx                            # finds the C5, loads the image into its RAM
 espdr-rx --listen 0.0.0.0:1234      # as for the S3; the C5 takes --decim 4 only, gain index 0..89 (default 40)
 make -C firmware-c5 TX=1            # firmware-c5/build-tx/, the image with the transmitter (make images: both)
 espdr-tx -f 2320.1 -m usb -i speech.wav   # as for the S3: finds the C5, loads build-tx, sends
+espdr-tx -f 5760 -m fm -i speech.wav      # 6 cm: the C5 only (espdr-tx asks the chip; a S3 refuses)
 ```
 
 **Transmit only into a dummy load or over cable with attenuation, and only with a licence for the band.** The DAC is written at
@@ -98,7 +101,7 @@ The ESP32-S3 images do not change: their MD5 sums were checked before and after 
 | Access permissions | | on after the ROM loader; the GDMA cannot read SRAM | switched off, as in a running ESP-IDF application |
 | Modem clocks | always on | gated per power state | ungated as ESP-IDF does |
 | Wi-Fi MAC | not involved | a MAC register gates the samples, and opens the MAC's own receive DMA | gate bit set; the MAC's receive pointers parked on an empty descriptor |
-| Transmitter | the Wi-Fi test tone, steered by the PLL word in frequency and by a gain code in amplitude (polar modulation) | no PLL word: the PHY library tunes | the PHY's tone path turns the transmit chain on and is stopped; an NCO at 480 kS/s writes I and Q into the TX DC register (`0x600A0C08`, bit 26), at each record's frequency offset (1/16 S3 step, 28.6 Hz) and amplitude (the gain code, 0.28 dB a code); the S3's records and `espdr-tx` unchanged |
+| Transmitter | the Wi-Fi test tone, steered by the PLL word in frequency and by a gain code in amplitude (polar modulation) | no PLL word: the PHY library tunes | the PHY's tone path turns the transmit chain on and is stopped; an NCO at 480 kS/s writes I and Q into the TX DC register (`0x600A0C08`, bit 26), at each record's frequency offset (1/16 S3 step, 28.6 Hz) and amplitude (the gain code, 0.28 dB a code); the S3's records unchanged; `espdr-tx` takes 5650 to 5850 MHz for the C5 (the LO is 64 bits wide in the firmware, the PLL word the host checks still fits 24 bits) |
 | Protocol | | | `C5_SET_LO_KHZ` (0x60), `C5_BURST` (0x61), firmware id `0x49514305`; `TX_OP_TEMP` also in the receiver build |
 
 ## Thermal correction
@@ -155,7 +158,14 @@ spectrum's sign.
 * The thermal model is fitted on one board in one session, checked from a cold start over 120 s at 2350 MHz only: warm starts,
   longer transmissions and other frequencies are not checked yet. `k` and the turning point are uncertain beyond the measured
   temperatures (22.5 to 33 C).
-* 5 GHz transmit is not offered: `espdr-tx` and the protocol keep to 2320 to 2450 MHz.
+* 6 cm transmit drifts more: without correction about 1 kHz/s at first (-0.17 ppm/s, more than 13 cm's scaled), with the SSB model
+  still about 0.5 kHz/s, with the FM/RTTY model about 0.6 kHz/s for FM. The models are fitted at 2350 MHz; the correction is in
+  the records, whose offsets reach about ±19 kHz, which a cold start at 6 cm nearly uses up. An SSB receiver has to follow.
+* Between sessions the carrier lay up to ±1.8 ppm apart against the HackRF (which has no TCXO); at 5.76 GHz that is ±10 kHz.
+* SSB reception is not yet intelligible: the HackRF's USB speech (5 % pilot, 13 to 16 dB above the noise after 40 dB) through the
+  stream on 13 and 6 cm, demodulated offline, matched the original's envelope only 0.64 and 0.49 (the HackRF's file itself: 1.0).
+  Open whether the 4-bit ring, the low level or the offline demodulation is the cause; next: listening in SDR++ through `espdr-rx`.
+* `espdr-tx --no-load` right after a load fails ("does not answer") while the firmware still starts; wait a few seconds.
 * The CIC's droop is not compensated (the S3's FIR does this); the 333 ksps rate (`--decim 3`) does not exist on the C5.
 * The 4-bit ring limits the dynamic range; its window follows the level measured when a run starts.
 * 6 cm is measured through the stream, not yet through `espdr-rx`: `rtl_tcp`'s frequency command has 32 bits and ends at
