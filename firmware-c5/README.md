@@ -32,9 +32,11 @@ signal source over cable and 40 dB. All numbers below were measured on this setu
 | USB | 1.03 MB/s (`NB_BENCH`, the S3's own throughput test) |
 | Chip temperature | `TX_OP_TEMP`, the S3's encoding and conversion: 20.3 C after start |
 | Transmit session | `espdr-tx -m usb --test-tone 1000` at 2320.1 MHz, 7 to 28 s: **0 underruns**, the end of each session reported by the firmware |
+| Modes, 2350 MHz | FM test tone: 1000.0 Hz, SINAD 20.8 to 22.2 dB in 300 to 3000 Hz (the S3: 19 to 31 dB); FM and USB speech sent and demodulated from the HackRF's recording (USB: the lower sideband 15 dB down), not yet judged by ear; RTTY sent, but **not yet decoded**: the tones drift by about 100 Hz/s (see below), which the decoder does not follow (`RYRY TEST 0123456789 ...` came out as ` 01234V,QVFG`). All sessions 0 underruns |
+| Back to receive | the transmitter image, after FM, SSB and RTTY sessions and without a new load: a HackRF carrier at 2320.1 MHz in the stream, 67 dB above the noise, gapless |
 | Transmit level | `--power 0 / -6 / -12`: **0 / -7.0 / -13.7 dB** (power within 400 Hz of the tone); the DAC does not compress at the port's peak of 240 counts |
 | Transmit spectrum | the tone holds 98 % of the power in the HackRF's 2 MHz; opposite sideband -35 dBc; carrier -17 to -19 dBc and a line 2 kHz above the carrier (-40 dBc at `--power 0`, -25 at `-12`): both come from the host's SSB modulator, as on the S3 (a simulation of its records through this NCO gives the same figures) |
-| Transmit drift | without correction the carrier falls by 10.7 kHz in 180 s from a cold board (-4.6 ppm, at first 0.2 kHz/s), as with the esp-sdr-zephyr firmware on the same board; **with this board's model (`--thermal`) within ±0.31 kHz of the frequency asked for over 120 s from a cold start**, see below |
+| Transmit drift | without correction the carrier falls by 10.7 kHz in 180 s from a cold board (-4.6 ppm, at first 0.2 kHz/s), as with the esp-sdr-zephyr firmware on the same board; **with this board's model (`--thermal`) the SSB test tone stays within ±0.31 kHz over 120 s from a cold start**; FM and RTTY drift more, see below |
 
 ## Build, load, use
 
@@ -112,6 +114,8 @@ model numbers. Measured at 2350 MHz, `--power -6`, SSB test tone, HackRF over ca
 | Crystal | -9.9 kHz at the model's turning point, -4.22 ppm against the HackRF: `--ppm -4.22` on this board |
 | Check, cold start, 120 s each | without correction (`--ppm -4.22`): +6.56 kHz at 2 s, -1.84 kHz at 118 s, a span of 8.7 kHz; **with the model: -0.31 to 0.00 kHz, a span of 0.4 kHz** |
 | The S3's built-in model on the C5 | span 2.2 kHz over 180 s, but 11.7 kHz off frequency from the first second (its turning point is on the S3's scale) |
+| FM and RTTY with the SSB model | cold start: still -107 (RTTY) and -109 Hz/s (FM) against -37 Hz/s for the SSB test tone. Likely, not proven: the C5's output follows the DAC amplitude, so a constant envelope (FM, RTTY) heats more than SSB, whose mean envelope here is about 8 dB below its peak |
+| Series in RTTY | the same six runs: 240 s from 22.5 C -12.2 kHz (SSB -10.6), 45 s -4.5 kHz (SSB -2.5), up to 230 Hz/s (SSB 162). The SSB model leaves 864 Hz rms against it; a model fitted to it, [`thermal-example-fm-rtty.json`](thermal-example-fm-rtty.json), 242 Hz rms. **Not yet checked with a transmission** |
 
 A model for another C5 board (one session, about 45 minutes, 10 of them transmitting):
 
@@ -145,7 +149,9 @@ spectrum's sign.
 ## Honest limits
 
 * One board, one macOS host, cable measurements only. Linux is not tested with the C5.
-* The transmitter is measured at 2320.1 MHz with an SSB test tone only; FM, RTTY and speech are not yet checked with a receiver.
+* RTTY is not yet decoded from a recording (the drift above); FM and SSB speech are recorded, not yet judged by ear.
+* The thermal correction depends on the mode's envelope: one model for SSB, one (unchecked) for FM and RTTY, chosen by hand with
+  `--thermal-model`; a model that follows the transmitted power would serve all modes.
 * The thermal model is fitted on one board in one session, checked from a cold start over 120 s at 2350 MHz only: warm starts,
   longer transmissions and other frequencies are not checked yet. `k` and the turning point are uncertain beyond the measured
   temperatures (22.5 to 33 C).
