@@ -4,7 +4,8 @@ The ESP32-C5 has a dual-band Wi-Fi 6 radio (2.4 and 5 GHz). This folder runs **t
 command loop, the packet stream and the control protocol of the ESP32-S3 firmware in [`firmware/`](../firmware/src/main.c), with
 a C5 platform layer, radio bring-up, capture and decimator underneath. `espdr-rx` recognises the C5, loads its image and serves
 it over `rtl_tcp` like the S3, so SDR++ and other `rtl_tcp` clients work unchanged. `espdr-tx` drives its transmitter
-with the S3's host code and records: FM and SSB measured on 13 and 6 cm, RTTY not yet decoded.
+with the S3's host code and records: FM and SSB measured on 13 and 6 cm, RTTY on 13 cm (decoded with a receiver that
+follows the tones).
 
 | | ESP32-S3 (`firmware/`) | ESP32-C5 (`firmware-c5/`) |
 |---|---|---|
@@ -32,7 +33,7 @@ signal source over cable and 40 dB. All numbers below were measured on this setu
 | USB | 1.03 MB/s (`NB_BENCH`, the S3's own throughput test) |
 | Chip temperature | `TX_OP_TEMP`, the S3's encoding and conversion: 20.3 C after start |
 | Transmit session | `espdr-tx -m usb --test-tone 1000` at 2320.1 MHz, 7 to 28 s: **0 underruns**, the end of each session reported by the firmware |
-| Modes, 2350 MHz | FM test tone: 1000.0 Hz, SINAD 20.8 to 22.2 dB in 300 to 3000 Hz (the S3: 19 to 31 dB); FM and USB speech sent and demodulated from the HackRF's recording (USB: the lower sideband 15 dB down), judged fine by ear; RTTY sent, but **not yet decoded**: the tones drift by about 100 Hz/s (see below), which the decoder does not follow (`RYRY TEST 0123456789 ...` came out as ` 01234V,QVFG`). All sessions 0 underruns |
+| Modes, 2350 MHz | FM test tone: 1000.0 Hz, SINAD 20.8 to 22.2 dB in 300 to 3000 Hz (the S3: 19 to 31 dB); FM and USB speech sent and demodulated from the HackRF's recording (USB: the lower sideband 15 dB down), judged fine by ear; RTTY (45.45 baud, 170 Hz): with the FM/RTTY thermal model from a cold board **decoded completely** (`RYRY TEST 0123456789 THE QUICK BROWN FOX`, shift 169 Hz) when the receiver follows the tones' centre; the tones still drift by -58 Hz/s (-110 with the SSB model), so with a fixed centre only part of it (`ST 0123456789 THE `). All sessions 0 underruns |
 | Modes, 5760 MHz | FM test tone: 1000.0 Hz, SINAD 22.8 dB; FM speech judged usable by ear; USB test tone with the pilot 1 kHz below the tone at -17 dBc, as on 13 cm (the spectrum is not mirrored on 5 GHz); USB speech intelligible by ear, sent with `--carrier 0.3` and demodulated along the pilot, because the carrier drifts by about 0.5 kHz/s here even with the correction (below). All sessions 0 underruns |
 | Speech received, 5760 MHz | the HackRF's FM speech (2.5 kHz deviation) through the stream: 12 s gapless, 49 to 52 dB above the noise, demodulated from `tools/c5_check.py --run-save` |
 | Receive window, re-checked | with the window of 16 bursts plus 12 dB and gain index 60: the HackRF's carrier 78.7 dB above the noise at 2320.1 MHz and 62.1 dB at 5760.1 MHz, its FM speech 75.4 and 56.1 dB, all gapless (before, at index 40: 68 to 77 and 33 to 52 dB) |
@@ -119,7 +120,7 @@ model numbers. Measured at 2350 MHz, `--power -6`, SSB test tone, HackRF over ca
 | Check, cold start, 120 s each | without correction (`--ppm -4.22`): +6.56 kHz at 2 s, -1.84 kHz at 118 s, a span of 8.7 kHz; **with the model: -0.31 to 0.00 kHz, a span of 0.4 kHz** |
 | The S3's built-in model on the C5 | span 2.2 kHz over 180 s, but 11.7 kHz off frequency from the first second (its turning point is on the S3's scale) |
 | FM and RTTY with the SSB model | cold start: still -107 (RTTY) and -109 Hz/s (FM) against -37 Hz/s for the SSB test tone. Likely, not proven: the C5's output follows the DAC amplitude, so a constant envelope (FM, RTTY) heats more than SSB, whose mean envelope here is about 8 dB below its peak |
-| Series in RTTY | the same six runs: 240 s from 22.5 C -12.2 kHz (SSB -10.6), 45 s -4.5 kHz (SSB -2.5), up to 230 Hz/s (SSB 162). The SSB model leaves 864 Hz rms against it; a model fitted to it, [`thermal-example-fm-rtty.json`](thermal-example-fm-rtty.json), 242 Hz rms. **Not yet checked with a transmission** |
+| Series in RTTY | the same six runs: 240 s from 22.5 C -12.2 kHz (SSB -10.6), 45 s -4.5 kHz (SSB -2.5), up to 230 Hz/s (SSB 162). The SSB model leaves 864 Hz rms against it; a model fitted to it, [`thermal-example-fm-rtty.json`](thermal-example-fm-rtty.json), 242 Hz rms. Checked with RTTY from a cold board: the tones drift by -58 Hz/s instead of -110 with the SSB model |
 
 A model for another C5 board (one session, about 45 minutes, 10 of them transmitting):
 
@@ -153,8 +154,9 @@ spectrum's sign.
 ## Honest limits
 
 * One board, one macOS host, cable measurements only. Linux is not tested with the C5.
-* RTTY is not yet decoded from a recording (the drift above); FM and SSB speech were judged by ear from one 10 s recording each.
-* The thermal correction depends on the mode's envelope: one model for SSB, one (unchecked) for FM and RTTY, chosen by hand with
+* RTTY decodes only with a receiver that follows the tones (they still drift by about 58 Hz/s with the FM/RTTY model);
+  whether common RTTY programs' AFC keeps up is not checked. FM and SSB speech were judged by ear from one 10 s recording each.
+* The thermal correction depends on the mode's envelope: one model for SSB, one for FM and RTTY (checked with RTTY), chosen by hand with
   `--thermal-model`; a model that follows the transmitted power would serve all modes.
 * The thermal model is fitted on one board in one session, checked from a cold start over 120 s at 2350 MHz only: warm starts,
   longer transmissions and other frequencies are not checked yet. `k` and the turning point are uncertain beyond the measured

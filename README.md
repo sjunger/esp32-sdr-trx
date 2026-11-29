@@ -104,7 +104,8 @@ single-core RISC-V chip with a dual-band (2.4 and 5 GHz) radio, with a C5 platfo
 decimator underneath. `espdr-rx` recognises the C5, loads its image and serves it over `rtl_tcp` as it does the S3, at
 250 ksps on 2.2 to 2.6 GHz; 4.9 to 5.95 GHz go through the stream, not `rtl_tcp`, whose frequency command ends at 4.29 GHz. Measured on one board (Waveshare ESP32-C5-WIFI6-KIT, chip v1.2): 10 minutes
 gapless, a HackRF carrier at 2320.1 MHz 77 dB above the noise in `espdr-rx`'s `rtl_tcp` output, and one at 5760.1 MHz in the stream. `espdr-tx` sends through the C5 on 2320 to 2450 and 5650 to 5850 MHz with the S3's host code
-(measured: FM and SSB on 13 and 6 cm, no underruns; RTTY not yet decoded; the carrier drifts more on 6 cm). The port's
+(measured: FM and SSB on 13 and 6 cm, RTTY on 13 cm with a receiver that follows the tones; no underruns; the carrier
+drifts more on 6 cm). The port's
 [README](firmware-c5/README.md) lists what differs from the S3 and what had to be found out for it.
 
 ## Research branch: raw I/Q transmit
