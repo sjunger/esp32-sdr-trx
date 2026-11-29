@@ -11,3 +11,5 @@ __pycache__/
 *.cf32
 *.cs8
 src/espdr/images/
+# macOS Finder metadata
+.DS_Store
