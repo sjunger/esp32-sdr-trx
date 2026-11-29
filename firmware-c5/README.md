@@ -172,7 +172,13 @@ spectrum's sign.
   low gain (two tones at index 40: IM3 -16 dBc with the fix against -28 before).
 * `espdr-tx --no-load` right after a load fails ("does not answer") while the firmware still starts; wait a few seconds.
 * The CIC's droop is not compensated (the S3's FIR does this); the 333 ksps rate (`--decim 3`) does not exist on the C5.
-* The 4-bit ring limits the dynamic range; its window follows the level measured when a run starts.
+* The 4-bit ring limits the dynamic range to about 80 dB from the strongest signal to the floor: a HackRF carrier at
+  2320.0665 MHz stood 82 dB above the floor, but the floor itself rose by about 16 dB with it (the wider window), so weak
+  signals next to a very strong one are lost. The window is set from the level when a run starts (16 bursts over 50 ms
+  plus 12 dB); a much stronger signal that comes later wraps the samples and lifts the floor across the band until the
+  next run. `espdr-rx` starts a run at every retune; HAM-Digi's driver watches the floor and starts a new run (measured:
+  one restart, then the same 82 dB as with the carrier there from the start). Following the level inside the firmware
+  would be better and is not done.
 * 6 cm is measured through the stream, not yet through `espdr-rx`: `rtl_tcp`'s frequency command has 32 bits and ends at
   4294.967 MHz, so SDR++ and other `rtl_tcp` clients cannot ask for 5.7 GHz. For now 6 cm needs software that talks this
   repository's protocol (`C5_SET_LO_KHZ`, `ESP_RUN`).
