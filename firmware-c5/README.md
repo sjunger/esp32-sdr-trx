@@ -19,6 +19,10 @@ follows the tones).
 One board, a Waveshare ESP32-C5-WIFI6-KIT-N32R8-U (chip revision v1.2), a MacBook (Apple Silicon) as host, a HackRF One as
 signal source over cable and 40 dB. All numbers below were measured on this setup.
 
+The 40 dB attenuator is specified up to 3 GHz. The 6 cm measurements (5.76 GHz) ran beyond that: what they show about
+function (gapless stream, spectrum sign, intelligible speech) holds; their levels and signal-to-noise ratios are
+uncertain, since the attenuation at 5.76 GHz is not known.
+
 | | Result |
 |---|---|
 | CPU clock | 240.03 MHz (cycle counter against the 16 MHz system timer) |
