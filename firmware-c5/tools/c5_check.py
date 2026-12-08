@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check of the ESP32-C5 firmware: load it into RAM, ask it who it is, optionally time the decimator and the USB stream.
 
-1. Loads firmware-c5/build/iq-source.bin into the C5's RAM through the board's USB-UART bridge (CH343), with
+1. Loads the receiver image (firmware-c5/build/iq-source.bin, or rx-c5.bin of an installed package) into the C5's RAM through the board's USB-UART bridge (CH343), with
    `esptool --chip esp32c5 --no-stub load-ram`. Nothing is written to the flash; a reset brings back what the flash holds.
 2. Waits for the native USB-Serial-JTAG port (303a:1001) and sends CTL_INFO 0..4 with the control protocol of
    firmware/protocol/control.h (the framing of src/espdr/nb.py).
@@ -11,6 +11,7 @@
     python firmware-c5/tools/c5_check.py                    # find both ports, load, query
     python firmware-c5/tools/c5_check.py --no-load          # only query an image that already runs
     python firmware-c5/tools/c5_check.py --bridge-port /dev/cu.usbmodemBRIDGE --port /dev/cu.usbmodemNATIVE
+    python firmware-c5/tools/c5_check.py --run 600          # stream test: fails if a single sample is lost
 
 Needs pyserial and esptool (both in ESP-IDF's Python environment).
 """
@@ -26,9 +27,25 @@ sys.path.insert(0, str(ROOT / "src"))
 from espdr import board, nb  # noqa: E402
 
 C5_FIRMWARE_ID = 0x49514305           # firmware-c5/src/board.h
-IMAGE = ROOT / "firmware-c5" / "build" / "iq-source.bin"
 INFO_NAMES = {0: "firmware id", 1: "MAC bytes 0-3", 2: "MAC bytes 4-5", 3: "build flags"}
 ONE_CORE_BUDGET = 240_000   # cycles per 16000-pair unit at 16 Msps on one 240 MHz core (the S3 has 480k on each of two)
+
+
+def c5_image(override=None):
+    """The receiver image to load: `override`, else the source tree's build, else the installed package's rx-c5.bin.
+    On a computer without ESP-IDF (a Raspberry Pi, the CardputerZero) the package's image is the usual one."""
+    if override:
+        image = Path(override)
+        if not image.exists():
+            sys.exit(f"{image}: not found")
+        return image
+    build = ROOT / "firmware-c5" / "build" / "iq-source.bin"
+    if build.exists():
+        return build
+    try:
+        return board.image_path(board.RX, chip=board.C5)
+    except board.BoardError as e:
+        sys.exit(str(e))
 
 
 def load(bridge, image):
@@ -172,6 +189,7 @@ def stream_test(link, seconds, save, save_samples=65536):
     print(f"ESP_RUN {seconds} s: status {status}, value {value}; {st['packets']} packets, {st['samples']} samples "
           f"in {dt:.1f} s = {rate / 1e3:.1f} kS/s; lost {st['lost']}, bad {st['bad']}, skipped {st['skipped']}, "
           f"dropped {st['dropped']}")
+    clean = status == 0 and st["packets"] > 0 and not (st["lost"] or st["bad"] or st["skipped"] or st["dropped"])
     stats = {name: link.stat(i) for name, i in (("status", 0), ("units", 3), ("bytes", 5), ("ticks", 9),
                                                 ("service_max", 11), ("dropped_units", 32),
                                                 ("dma_int_start", 1), ("dma_int_parlio", 2), ("dma_int_100us", 4),
@@ -183,6 +201,8 @@ def stream_test(link, seconds, save, save_samples=65536):
         with open(save, "wb") as f:
             f.write(struct.pack(f"<{len(kept)}h", *struct.unpack(f"<{len(kept)}b", bytes(kept))))
         print(f"  first {len(kept) // 2} samples saved to {save}")
+    print("stream test passed" if clean else "stream test FAILED")
+    return clean
 
 
 def usbbench(link, seconds):
@@ -210,6 +230,7 @@ def query(port, boot_seconds, dsp=False, usb_seconds=0, tune=None, gain=40, temp
           run_save_samples=65536):
     link = open_native(port)
     values = {}
+    stream_ok = None
     try:
         show_boot_lines(link, boot_seconds)
         for arg in sorted(INFO_NAMES):
@@ -225,21 +246,21 @@ def query(port, boot_seconds, dsp=False, usb_seconds=0, tune=None, gain=40, temp
         for rate_index, count, path in bursts or ():
             burst(link, rate_index, count, path)
         if run:
-            stream_test(link, run, run_save, run_save_samples)
+            stream_ok = stream_test(link, run, run_save, run_save_samples)
         if dsp:
             dspbench(link)
         if usb_seconds:
             usbbench(link, usb_seconds)
     finally:
         link.ser.close()
-    return values
+    return values, stream_ok
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--bridge-port", help="the CH343 port (default: found by USB id)")
     ap.add_argument("--port", help="the native USB port of the running firmware (default: found by USB id)")
-    ap.add_argument("--image", default=str(IMAGE), help=f"image to load (default: {IMAGE.relative_to(ROOT)})")
+    ap.add_argument("--image", help="image to load (default: firmware-c5/build/iq-source.bin, else rx-c5.bin of the package)")
     ap.add_argument("--no-load", action="store_true", help="do not load, only query")
     ap.add_argument("--tune", type=float, nargs="+", metavar="MHZ", help="tune to these frequencies (C5_SET_LO_KHZ)")
     ap.add_argument("--gain", type=int, default=40, help="gain index for --tune (default 40)")
@@ -258,9 +279,7 @@ def main():
     args = ap.parse_args()
 
     if not args.no_load:
-        image = Path(args.image)
-        if not image.exists():
-            sys.exit(f"{image}: not found; build it with `make -C firmware-c5`")
+        image = c5_image(args.image)
         bridge = board.find_bridge(args.bridge_port)
         if not bridge:
             sys.exit("no USB-UART bridge (CH343) found; connect the board's UART USB-C port or give --bridge-port")
@@ -270,10 +289,10 @@ def main():
     bursts = [(RATES_MSPS.index(int(r)), int(c), f"{args.save}-{n}.cs16" if args.save else None)
               for n, (r, c) in enumerate(args.burst or [])]
     try:
-        values = query(port, args.boot_seconds, args.dspbench, args.usbbench, args.tune, args.gain, args.temp, bursts,
+        values, stream_ok = query(port, args.boot_seconds, args.dspbench, args.usbbench, args.tune, args.gain, args.temp, bursts,
                        args.run, args.run_save, args.run_save_samples)
     except Exception as e:  # noqa: BLE001 - report it
-        values = None
+        values = stream_ok = None
         print(f"no answer: {e}")
     if values is None:
         if args.breadcrumb:
@@ -281,6 +300,7 @@ def main():
         sys.exit(1)
 
     ok = values[0] == (0, C5_FIRMWARE_ID) and all(status == 0 for status, _ in values.values())
+    ok = ok and stream_ok is not False
     mac = values[1][1].to_bytes(4, "little") + values[2][1].to_bytes(2, "little")
     print(f"MAC {mac.hex(':')}")
     print("check passed" if ok else "check FAILED")

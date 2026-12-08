@@ -1,5 +1,17 @@
-# ESP32-S3 running the eSpDR espdr firmware (native USB Serial/JTAG port, 303a:1001).
-# - keeps ModemManager from probing the port with AT commands (any byte it sends would stop a run)
-# - gives the logged-in desktop user access without joining the "dialout" group
+# ESP32-S3 / ESP32-C5 boards running the espdr firmware, and the USB-UART bridges that load it.
+# - keeps ModemManager from probing the ports with AT commands (any byte it sends would stop a run or disturb esptool)
+# - gives the logged-in desktop user access without joining the "dialout" group (uaccess); on a system without a
+#   desktop session (a Raspberry Pi over SSH, the M5Stack CardputerZero) the "dialout" group is still needed
 # Install:  sudo cp udev/70-espdr.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger
+
+# native USB Serial/JTAG port of the S3 and the C5 (the firmware's stream and control port)
 SUBSYSTEM=="tty", ATTRS{idVendor}=="303a", ATTRS{idProduct}=="1001", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
+
+# USB-UART bridges on the boards (src/espdr/board.py, BRIDGES): WCH CH343 / CH9102 / CH340, SiLabs CP210x, FTDI
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d3", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d4", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="7523", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6001", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6010", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6014", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
